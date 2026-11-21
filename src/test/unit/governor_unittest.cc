@@ -60,6 +60,15 @@ float getMotorRawRPMf(uint8_t) { return 20000; }
 bool isMotorFastRpmSourceActive(uint8_t) { return true; }
 timeMs_t millis(void) { return input.now; }
 float pidGetDT(void) { return 0.001f; }
+float getSetpoint(int axis) { return axis == FD_YAW ? input.yaw : 0; }
+float getMaxSetpoint(int axis) { return axis == FD_YAW ? 1.0f : 0; }
+float getTailTorqueAssistStart(float) { return 0; }
+float getTailTorqueAssistDemand(float)
+{
+    const int rotationSign = mixerConfig()->main_rotor_dir == DIR_CW ? -1 : 1;
+    return -input.yaw * rotationSign;
+}
+float getTailMotorDemand(void) { return 0; }
 void setArmingDisabled(armingDisableFlags_e) {}
 uint8_t getBatteryVoltageSource(void) { return VOLTAGE_METER_ADC; }
 uint8_t getBatteryCellCount(void) { return 6; }

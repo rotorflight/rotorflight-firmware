@@ -55,6 +55,8 @@ float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 float pidGetOutput(int axis) { return pidOutput[axis]; }
 float pidGetCollective(void) { return pidCollective; }
+float pidGetPidFrequency(void) { return 1000.0f; }
+float pidGetSlowOutput(int axis) { UNUSED(axis); return 0.0f; }
 float getRcDeflection(int axis) { return rcDeflection[axis]; }
 float getThrottle(void) { return 0; }
 
