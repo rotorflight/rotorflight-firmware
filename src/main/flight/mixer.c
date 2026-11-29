@@ -148,6 +148,14 @@ static float getTailMotorThrottle(void)
     return mixer.input[MIXER_IN_STABILIZED_YAW] * mixerRotationSign() + mixer.tailCenterTrim;
 }
 
+static float getTailControlThrottle(void)
+{
+    // Tail throttle without the main rotor inertia precomp. TTA changes the headspeed,
+    // and the inertia precomp reacts to that change, so feeding it back into TTA and
+    // the bank release would close a loop through the governor.
+    return getTailMotorThrottle() - pidGetYawInertiaPrecomp() * mixerRotationSign();
+}
+
 float getTailTorqueAssistStart(float threshold)
 {
     // Motorised tail: tail throttle below which TTA starts.
@@ -162,7 +170,7 @@ float getTailTorqueAssistDemand(float threshold)
     // Motorised tail: how far the tail throttle is asked to go below the TTA start point.
     // Above the idle the tail stays in control, and TTA adds main rotor torque alongside it.
     if (mixerIsTailMode(TAIL_MODE_MOTORIZED)) {
-        return getTailTorqueAssistStart(threshold) - getTailMotorThrottle();
+        return getTailTorqueAssistStart(threshold) - getTailControlThrottle();
     }
 
     // Yaw input value - positive is against torque
@@ -173,9 +181,10 @@ float getTailMotorDemand(void)
 {
     // Must be called before mixerUpdateMotorizedTail() replaces the yaw input with tail throttle
 
-    // Motorised tail: tail throttle asked for by the yaw PID, before the lead and the idle
+    // Motorised tail: tail throttle asked for by the yaw PID, before the lead and the idle,
+    // without the inertia precomp
     if (mixerIsTailMode(TAIL_MODE_MOTORIZED))
-        return getTailMotorThrottle();
+        return getTailControlThrottle();
 
     return 0;
 }

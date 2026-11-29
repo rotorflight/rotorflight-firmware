@@ -4067,9 +4067,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (sbufBytesRemaining(src) >= 2) {
             mixerConfigMutable()->collective_tilt_correction_pos = sbufReadS8(src);
             mixerConfigMutable()->collective_tilt_correction_neg = sbufReadS8(src);
-        }
-        if (sbufBytesRemaining(src) >= 1) {
-            mixerConfigMutable()->tail_motor_lead = sbufReadU8(src);
+            if (sbufBytesRemaining(src) >= 1) {
+                mixerConfigMutable()->tail_motor_lead = constrain(sbufReadU8(src), 0, 250);
+            }
         }
         mixerInitConfig();
         mixerUpdateMapping();

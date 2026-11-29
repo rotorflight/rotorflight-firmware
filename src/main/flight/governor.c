@@ -535,7 +535,9 @@ static float govCalcTTA(void)
         float TTA = filterApply(&gov.ttaFilter, input) * getSpoolUpRatio() * gov.ttaGain;
         float headroom = 0;
 
-        if (gov.govMode == GOV_MODE_DIRECT)
+        // Electric motorised tail: TTA is added after the P limit, so it needs its own fixed bound.
+        // A bound from the measured headspeed would raise the governor gain whenever it is reached.
+        if (gov.govMode == GOV_MODE_DIRECT || gov.useTTAAfterPLimit)
             headroom = gov.ttaLimit;
         else // GOV_MODE_ELECTRIC
             headroom = 2 * fmaxf(1.0f + gov.ttaLimit - gov.fullHeadSpeedRatio, 0);
