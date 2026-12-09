@@ -38,6 +38,7 @@
 
 #include "config/feature.h"
 
+#include "drivers/crsf_sensors.h"
 #include "drivers/light_led.h"
 #include "drivers/time.h"
 
@@ -109,6 +110,8 @@ uint8_t GPS_svinfo_cno[GPS_SV_MAXSATS_M8N];
 // serial port continuously and only retry every GPS_LOST_COMM_RETRY_DELAY.
 #define GPS_LOST_COMM_FAST_RETRIES (2 * GPS_INIT_ENTRIES)
 #define GPS_LOST_COMM_RETRY_DELAY (30000)
+// The CRSF GPS frame has no fix flag: take a fix once a 3D position is possible
+#define GPS_CRSF_MIN_SATS_FOR_FIX 4
 
 static serialPort_t *gpsPort;
 
@@ -329,6 +332,55 @@ bool gpsUsesFbusTransport(void)
 #endif
 }
 
+bool gpsUsesCrsfTransport(void)
+{
+#ifdef USE_CRSF_SENSORS
+    if (gpsConfig()->provider != GPS_CRSF) {
+        return false;
+    }
+
+    return findSerialPortConfig(FUNCTION_CRSF_SENSORS) != NULL;
+#else
+    return false;
+#endif
+}
+
+#ifdef USE_CRSF_SENSORS
+// A CRSF sensors accessory delivers decoded GPS frames to crsf_sensors.c, not bytes on
+// gpsPort. Each new frame is copied into gpsSol once: the decoded data stays valid until
+// the sensor timeout, and feeding the same sample on every pass would break the
+// vertical speed and distance derived from consecutive samples in onGpsNewData().
+static void gpsUpdateFromCrsfSensors(void)
+{
+    static timeUs_t last_frame_us;
+    crsfSensorsGpsData_t crsf_gps;
+
+    if (crsfSensorsGetGpsData(&crsf_gps)) {
+        if (crsf_gps.lastUpdateUs != last_frame_us) {
+            last_frame_us = crsf_gps.lastUpdateUs;
+            gpsSol.llh.lat = crsf_gps.latitude;
+            gpsSol.llh.lon = crsf_gps.longitude;
+            gpsSol.llh.altCm = crsf_gps.altitudeCm;
+            gpsSol.groundSpeed = crsf_gps.groundspeedCmS;
+            gpsSol.speed3d = crsf_gps.groundspeedCmS;
+            gpsSol.groundCourse = crsf_gps.headingDeg10;
+            gpsSol.numSat = crsf_gps.satellites;
+            gpsSetFixState(crsf_gps.satellites >= GPS_CRSF_MIN_SATS_FOR_FIX);
+            GPS_update |= GPS_MSP_UPDATE;
+        }
+    } else if (gpsData.state == GPS_STATE_RECEIVING_DATA) {
+        // No frame within crsf_sensors_timeout_ms (e.g. the accessory was unplugged):
+        // leave RECEIVING_DATA so gpsIsHealthy() reports the loss (GPS rescue), and drop
+        // the fix instead of keeping the last position as current. The next frame
+        // brings the state back.
+        gpsData.timeouts++;
+        gpsSetState(GPS_STATE_INITIALIZED);
+        gpsSetFixState(false);
+        gpsSol.numSat = 0;
+    }
+}
+#endif
+
 void gpsInit(void)
 {
     gpsData.baudrateIndex = 0;
@@ -343,7 +395,8 @@ void gpsInit(void)
 
     gpsData.lastMessage = millis();
 
-    if (gpsConfig()->provider == GPS_MSP || gpsUsesFbusTransport()) { // no serial port is used when GPS is fed by MSP or FBUS
+    // no serial port is used when GPS is fed by MSP, FBUS or CRSF
+    if (gpsConfig()->provider == GPS_MSP || gpsUsesFbusTransport() || gpsUsesCrsfTransport()) {
         gpsSetState(GPS_STATE_INITIALIZED);
         return;
     }
@@ -794,11 +847,17 @@ void gpsUpdate(timeUs_t currentTimeUs)
         rescheduleTask(TASK_SELF, TASK_PERIOD_HZ(TASK_GPS_RATE));
     }
 
-    // GPS data received via MSP or FBUS
+#ifdef USE_CRSF_SENSORS
+    if (gpsUsesCrsfTransport()) {
+        gpsUpdateFromCrsfSensors();
+    }
+#endif
+
+    // GPS data received via MSP, FBUS or CRSF
     if (GPS_update & GPS_MSP_UPDATE) {
-        if (gpsConfig()->provider == GPS_MSP || gpsUsesFbusTransport()) {
+        if (gpsConfig()->provider == GPS_MSP || gpsUsesFbusTransport() || gpsUsesCrsfTransport()) {
             gpsSetState(GPS_STATE_RECEIVING_DATA);
-            if (gpsUsesFbusTransport()) {
+            if (gpsUsesFbusTransport() || gpsUsesCrsfTransport()) {
                 sensorsSet(SENSOR_GPS);
             }
             onGpsNewData();
@@ -820,8 +879,8 @@ void gpsUpdate(timeUs_t currentTimeUs)
         case GPS_STATE_INITIALIZING:
         case GPS_STATE_CHANGE_BAUD:
         case GPS_STATE_CONFIGURE:
-            // Skip hardware initialization for MSP and FBUS GPS (no serial port)
-            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport()) {
+            // Skip hardware initialization for MSP, FBUS and CRSF GPS (no serial port)
+            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport() && !gpsUsesCrsfTransport()) {
                 gpsInitHardware();
             }
             break;
@@ -843,16 +902,16 @@ void gpsUpdate(timeUs_t currentTimeUs)
                 gpsData.baudrateIndex++;
                 gpsData.baudrateIndex %= GPS_INIT_ENTRIES;
             }
-            // Don't try to reinitialize MSP/FBUS GPS on timeout
-            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport()) {
+            // Don't try to reinitialize MSP/FBUS/CRSF GPS on timeout
+            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport() && !gpsUsesCrsfTransport()) {
                 gpsSetState(GPS_STATE_INITIALIZING);
             }
             break;
 
         case GPS_STATE_RECEIVING_DATA:
             // check for no data/gps timeout/cable disconnection etc
-            // Skip timeout check for MSP/FBUS GPS (data comes from other sources)
-            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport()) {
+            // Skip timeout check for MSP/FBUS/CRSF GPS (data comes from other sources)
+            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport() && !gpsUsesCrsfTransport()) {
                 if (millis() - gpsData.lastMessage > GPS_TIMEOUT) {
                     gpsSetState(GPS_STATE_LOST_COMMUNICATION);
 #ifdef USE_GPS_UBLOX
