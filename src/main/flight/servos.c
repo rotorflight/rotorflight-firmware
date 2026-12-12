@@ -346,10 +346,10 @@ void servoInit(void)
         const IO_t io = IOGetByTag(tag);
 
         IOInit(io, OWNER_SERVO, RESOURCE_INDEX(index));
-#if defined(SIMULATOR_BUILD)
-        IOConfigGPIO(io, IOCFG_AF_PP);
-#else
+#if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
         IOConfigGPIOAF(io, IOCFG_AF_PP, timer[index]->alternateFunction);
+#else
+        IOConfigGPIO(io, IOCFG_AF_PP);
 #endif
 
         servoCount = index + 1;
@@ -467,15 +467,17 @@ static inline float limitSpeed(float old, float new, float speed)
  }
 
 #ifdef USE_SERVO_GEOMETRY_CORRECTION
+// The servo arm lifts its link by sin(angle). For the link to follow the mixer linearly, the
+// arm turns asin(k·x)/k, where k is 50° in rad (1.0 == 50° of arm rotation). The slope at the
+// centre is 1: small and medium moves keep the calibrated gain, the correction only adds
+// rotation towards the ends. Beyond |k·x| = 1 the output stays at 90°.
+#define SERVO_GEOMETRY_K 0.8726646260f   // 50° in rad
+
 float geometryCorrection(float pos)
 {
-    // 1.0 == 50° without correction
-    float height = constrainf(pos * 0.7660444431f, -1, 1);
+    const float height = constrainf(pos * SERVO_GEOMETRY_K, -1, 1);
 
-    // Scale 50° in rad => 1.0
-    float rotation = asin_approx(height) * 1.14591559026f;
-
-    return rotation;
+    return asin_approx(height) / SERVO_GEOMETRY_K;
 }
 #endif
 
