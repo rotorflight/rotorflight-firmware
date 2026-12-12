@@ -83,11 +83,10 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_TUNE_ADVISOR / MSP2_CLEAR_TUNE_ADVISOR
 
 - new commands (0x5F10, 0x5F11): read one axis of the tune advisor statistics, or clear them (#523).
-  Counted only while spooled up, airborne and in plain rate flight; RAM only. Two tunes are
-  never mixed: editing the PID or rate profile flown (RC adjustment, MSP write) starts the statistics
-  again, when arming or in flight. Switching to another profile keeps them: the reply describes the
-  profile with more data from the last flight and the tune it was measured on, whichever profile is
-  active by then. New commands only, the API version is unchanged.
+  Counted only while spooled up, airborne and in plain rate flight; RAM only, cleared when the
+  tune changes (checked on arming, and in flight after a profile switch, an RC adjustment or an MSP
+  write of the PID or rate settings, so each starts the statistics again when it changes a setting
+  the tune signature covers, master gains included). New commands only, the API version is unchanged.
 - request `U8 axis` (0 roll, 1 pitch, 2 yaw); reply (51 bytes: one CRSF frame), payload v3:
   `U8 version, U8 flags` (bits 0-1 axis, bit 2 collecting, bits 3-5 rates_type), `U16 seconds`,
   `U32 P | F << 10 | B << 20, U8 iterm_relax_cutoff, U8 rc_rate, U8 s_rate`,
@@ -100,9 +99,6 @@ throttle curve and headspeed before the first flight (#567).
   `U16 shakeCount, U8 shakeRms x4` (gyro RMS in deg/s, stick centred, high-passed at 2 Hz).
   Scaled values and bigRebounds saturate at their byte's range, counts at 65535. Payload v1 (67 bytes) and v2
   (71 bytes, adding the shake fields) were 16-bit throughout and were never released.
-- request axis 3 for what the statistics were measured on; reply (9 bytes): `U8 version, U8 flags,
-  U16 seconds` as above (axis bits 3), `U8 pid_profile, U8 rate_profile` (from 1), `U8 cyclic_polarity,
-  U8 cyclic_ring, U8 iterm_relax_type`. Firmware without it answers with an error.
 
 ### MSP_SET_XACT_SCAN
 
