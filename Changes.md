@@ -49,6 +49,68 @@ Cyclic I-term decay can be scaled with setpoint via `error_decay_gain_cyclic`
 Bus servos with a `speed` set previously moved much slower than configured
 (about 20x at 50Hz SBUS). They now move at the configured speed (#515).
 
+Motorised tail: TTA now engages where the tail reaches `tail_motor_idle`,
+not only below `tail_center_trim`. With idle above trim there was a band
+where the tail sat at idle and TTA did not act yet. Setups with trim at or
+above idle (including the defaults) are unchanged. Debug mode `TTA` value 0
+now shows this demand instead of the raw yaw. The demand is clamped at zero
+before `gov_tta_filter`, so with the filter on, TTA no longer starts late
+while the filter climbs back from the negative demand of a tail above the
+start point. `gov_tta_filter` (Hz) still defaults to 0, which means no filter:
+in testing every cutoff delayed TTA more than it smoothed the main throttle.
+The demand, and the banking release below, leave out the main rotor inertia
+precomp (`yaw_inertia_precomp_gain`). TTA changes the headspeed and the inertia
+precomp reacts to that change, so feeding it back into TTA could make the
+headspeed oscillate.
+
+New per-profile `gov_tta_threshold` (‰ tail throttle, default 0 = off)
+starts TTA above the idle, while the tail keeps control down to
+`tail_motor_idle`. Between the two, the tail and the main rotor torque act
+together. A value about 10–12 points below the hover tail throttle is a starting point (100–120
+for a hover tail throttle of 22%).
+It is in the PID profile with `gov_tta_gain` and `gov_tta_limit`, because the
+best value depends on the TTA gain and headspeed.
+
+New `tail_motor_lead` (ms, default 0 = off) drops the tail throttle early
+when it falls, to offset the tail motor spinning down slower than it spins
+up. This reduces overshoot on tail-direction stops. The lead follows the
+P, I and F terms of the yaw PID only, so D and B spikes don't drop the tail to
+idle, and it takes away at most half of the throttle above `tail_motor_idle`.
+
+New per-profile `gov_use_tta_banking` (default off, electric governor with a
+motorised tail). The headspeed TTA adds is held above the governor target
+instead of being pulled straight back, and wound down as the yaw stick comes
+back from full rate in the TTA direction: held at full rate, and at most
+`gov_tta_bank_rate` (% of headspeed per second, default 20) at zero or beyond.
+When the tail motor is asked for more than `gov_tta_bank_release` (% tail
+throttle, default 50, never below the TTA start point), the held speed is
+released as a main throttle cut, so the rotor slowing down helps the tail.
+TTA is not added while the release is active.
+Lower values release the bank earlier and hold less extra headspeed. Use 50,
+or at least 12 points above the hover tail throttle if that is higher (a weak
+tail). Lower values gave no clear gain in testing, and in wind the hover tail
+demand can rise well above its calm value and trigger the release in a hover. The bank is capped
+at `gov_tta_bank_limit` (% of headspeed, default 10) above the target.
+Debug mode `TTA` values 4-7 show the bank (rpm), the yaw rate ratio, the release
+and the tail motor demand. The Blackbox header has new lines `yaw_tta_threshold`,
+`yaw_tta_bank` (banking on/off, limit, rate, release), `tail_motor_idle` and `tail_motor_lead`.
+
+With the electric governor and a motorised tail, TTA (and the banking release) is
+now added to the governor P term after `gov_p_limit`, so the P limit only limits
+the speed loop. Before, the P limit also capped TTA. Tunes that relied on that cap get
+stronger TTA. `gov_tta_limit` now caps the TTA push itself, as in DIRECT mode, so
+TTA can raise the headspeed by up to `gov_tta_limit` % above the target and the
+bank. Before, it set a ceiling from the measured headspeed, and reaching that
+ceiling made the governor react about three times harder. Pitch tails, and the
+DIRECT governor mode, are unchanged.
+
+**The configuration resets when upgrading from a 4.7 development build.** The
+new TTA settings change the stored PID profile and mixer layout
+(`PG_PID_PROFILE` version 2, `PG_GENERIC_MIXER_CONFIG` version 1), so the first
+boot resets the whole configuration to the defaults. Save a `diff all` before
+flashing, then run `defaults` and paste it back. 4.6 configurations reset on
+4.7 anyway.
+
 **Check headspeed when using DIRECT governor mode with TTA.** In 4.6, with
 `tta_gain` and `tta_limit` both set, the DIRECT mode output was twice the
 throttle input, capped at `max_throttle` (#487). From 4.7 the output follows
@@ -67,6 +129,17 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP_PID_PROFILE / MSP_SET_PID_PROFILE
 
 - added `error_decay_gain_cyclic` (#457)
+
+### MSP_MIXER_CONFIG / MSP_SET_MIXER_CONFIG
+
+- added `tail_motor_lead` (U8, ms)
+
+### MSP_GOVERNOR_PROFILE / MSP_SET_GOVERNOR_PROFILE
+
+- added `gov_tta_threshold` (U8, ‰ tail throttle)
+- added `gov_tta_bank_limit`, `gov_tta_bank_rate` (2 × U8, %)
+- added `gov_tta_bank_release` (U8, % tail throttle)
+- `gov_use_tta_banking` is bit 7 of `flags`
 
 ### MSP_MOTOR_CONFIG / MSP_ESC_SENSOR_CONFIG
 
@@ -96,7 +169,7 @@ throttle curve and headspeed before the first flight (#567).
   3 x `U8 gain x64, U16 count` by |collective| (<25%, 25-50%, 50%+),
   `U16 fullCount, U16 fullSatCount, U8 fullRatio x100, U8 fullMaxRate` (10 deg/s steps),
   `U16 releases, U8 bigRebounds, U8 meanRebound x100, U8 meanOvershoot x64, U8 meanCounter x100,
-  S16 meanIterm x1000` (meanCounter is P+I+D+B, so tail and pitch precomp do not count),
+S16 meanIterm x1000` (meanCounter is P+I+D+B, so tail and pitch precomp do not count),
   `U16 shakeCount, U8 shakeRms x4` (gyro RMS in deg/s, stick centred, high-passed at 2 Hz).
   Scaled values and bigRebounds saturate at their byte's range, counts at 65535. Payload v1 (67 bytes) and v2
   (71 bytes, adding the shake fields) were 16-bit throughout and were never released.
@@ -160,7 +233,6 @@ consistent D-term reaction on transients.
 
 PID Mode 4 is introduced for testing new features (#293). The current default
 PID Mode 3 is maintained for backward compatibility.
-
 
 ## MSP Changes
 
@@ -256,8 +328,8 @@ Modified to support bus servos:
 Modified to support bus servos. When bus servos are configured:
 
 - Mapping (indices → servo outputs):
-	- indices `0` to `getServoCount()-1` → PWM servos `S1–S{getServoCount()}`
-	- indices `getServoCount()` to `getServoCount()+17` → bus servos `S9–S26`
+  - indices `0` to `getServoCount()-1` → PWM servos `S1–S{getServoCount()}`
+  - indices `getServoCount()` to `getServoCount()+17` → bus servos `S9–S26`
 
 - Note: `getServoCount()` is used to determine how many PWM servos are present; any unconfigured PWM servos between `getServoCount()` and `BUS_SERVO_OFFSET` are skipped when assembling the returned list.
 
@@ -314,7 +386,6 @@ New Rotorflight MSPv2 command (`0x4000`) to get the SmartFuel configuration.
 ### MSP2_SET_SMARTFUEL_CONFIG
 
 New Rotorflight MSPv2 command (`0x4001`) to set the SmartFuel configuration.
-
 
 ## CLI Changes
 
@@ -411,7 +482,6 @@ that is not ordered is reset to the defaults.
 
 `smartfuel_sag_gain` scales sag compensation from cyclic and collective stick load while airborne. Range 0..100, default 40.
 
-
 ## Defaults
 
 `cbat_alert_percent` changed from 10 to 35 to better reflect heli usage.
@@ -460,11 +530,9 @@ that is not ordered is reset to the defaults.
 
 `stats_min_armed_time_s` default is changed to 15 (#460).
 
-
 ## CRSF Custom Telemetry
 
 `BATTERY_PROFILE` sensor 0x1214 type U8 is added.
-
 
 ## Features
 
@@ -517,6 +585,7 @@ All new features and changes to the PID controller are done in the new PID mode 
 The current PID Mode 3 will be kept as-is for backward compatibility.
 
 **Changes:**
+
 - axis_error changed from actual angle to I-term units
 - I-gains, O-gains and F-gains forced to be the same for roll & pitch
 - I-term decay forced if I-gain is zero (Rate Mode)
@@ -560,6 +629,7 @@ non-increasing remaining-charge percentage suitable for telemetry, audible
 warnings, and Lua scripts.
 
 The estimator runs at the voltage task rate and combines:
+
 - a slew-rate-limited per-cell voltage (`smartfuel_voltage_drop_rate`),
 - a stick-load voltage-sag compensation while airborne, scaled by
   `smartfuel_sag_gain` (cyclic + collective deflection),
@@ -587,5 +657,5 @@ Support for the IBUS2 protocol for control link and basic telemetry using the ib
 
 ### S.PORT telemetry Scaling for attitude sensors
 
-The attitiude sensors where found to be out by a factor of 10.  The scaling
+The attitiude sensors where found to be out by a factor of 10. The scaling
 in the firmware has been adjusted to set these correctly. (#313)
