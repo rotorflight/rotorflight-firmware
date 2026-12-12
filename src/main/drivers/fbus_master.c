@@ -80,8 +80,9 @@ uint8_t phsIdList[FBUS_MAX_PHYS_ID] = {0};
 uint8_t physIdsfound = 0;
 uint8_t physIdCnt = 0;
 uint8_t currentPhysId = 0;
-uint8_t readIngoreBytes = 0;
-uint8_t readBytes = 0;
+// Shared with the UART RX callback
+static volatile uint8_t readIngoreBytes = 0;
+static volatile uint8_t readBytes = 0;
 uint8_t buffer[FBUS_MASTER_BUFFER_SIZE] = {0};
 
 static timeUs_t nextTelemetryPollTimeUs = 0;
@@ -354,8 +355,9 @@ static void fbusMasterPrepareFrame(fbusMasterFrame_t *frame, uint16_t *channels,
     frame->c16.channels.chan14 = channels[14];
     frame->c16.channels.chan15 = channels[15];
 
-    frame->c16.channels.flags = channels[16] ? BIT(0) : 0;
-    frame->c16.channels.flags |= channels[17] ? BIT(1) : 0;
+    // Digital channels 17 and 18, as on SBUS
+    frame->c16.channels.flags = channels[FBUS_MASTER_CHANNELS] ? BIT(0) : 0;
+    frame->c16.channels.flags |= channels[FBUS_MASTER_CHANNELS + 1] ? BIT(1) : 0;
 
     // Set RSSI (example value)
     frame->c16.rssi = 100; //ToDo
@@ -548,8 +550,13 @@ static float fbusMasterGetChannelValue(uint8_t channel)
     return 0;
 }
 
-static uint16_t fbusMasterConvertToSbus(float value)
+uint16_t fbusMasterConvertChannel(uint8_t channel, float value)
 {
+    // Digital channels (16-17): on at 1500us and above, as on SBUS
+    if (channel >= FBUS_MASTER_CHANNELS) {
+        return (value >= 1500) ? 1 : 0;
+    }
+
     // For analog channels (0-15), convert microseconds to SBUS range (192-1792)
     // Bus servo range: (1000 -> BUS_SERVO_MIN_SIGNAL) to (2000 -> BUS_SERVO_MAX_SIGNAL) -> SBUS 192-1792
     const float scaledValue = scaleRangef(value, BUS_SERVO_MIN_SIGNAL, BUS_SERVO_MAX_SIGNAL, 192, 1792);
@@ -573,20 +580,23 @@ void fbusMasterUpdate(timeUs_t currentTimeUs)
 
     // Start sending.
     fbusMasterFrame_t frame;
-    uint16_t channels[FBUS_MASTER_CHANNELS];
-    for (int ch = 0; ch < FBUS_MASTER_CHANNELS; ch++) {
+    uint16_t channels[FBUS_MASTER_ALL_CHANNELS];
+    for (int ch = 0; ch < FBUS_MASTER_ALL_CHANNELS; ch++) {
         float value = fbusMasterGetChannelValue(ch);
-        channels[ch] = fbusMasterConvertToSbus(value);
-        
+        channels[ch] = fbusMasterConvertChannel(ch, value);
+
         // Store the output value for getServoOutput() to retrieve
         setBusServoOutput(ch, value);
     }
     fbusMasterPrepareFrame(&frame, channels, currentTimeUs);
 
+    // Our own frame comes back on the half-duplex line. Skip it from before
+    // the write: the first byte can echo before serialWriteBuf() returns.
+    readBytes = 0;
+    readIngoreBytes = sizeof(frame);
+
     // serial output
     serialWriteBuf(fbusMasterPort, (const uint8_t *)&frame, sizeof(frame));
-    readIngoreBytes = sizeof(frame);
-    readBytes = 0;
 }
 
 bool fbusMasterIsEnabled(void) 

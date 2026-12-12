@@ -106,6 +106,10 @@ bool fbusMasterIsEnabled(void);
 // Frame rate in use, capped when running at 115200 baud
 uint16_t fbusMasterFrameRateHz(void);
 
+// Wire value of a channel: 192-1792 for the analog channels, 0/1 for the
+// digital channels FBUS_MASTER_CHANNELS and FBUS_MASTER_CHANNELS + 1
+uint16_t fbusMasterConvertChannel(uint8_t channel, float value);
+
 // Init function
 void fbusMasterInit(void);
 

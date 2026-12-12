@@ -601,6 +601,13 @@ fbus_sensor_unittest_SRC := \
 fbus_sensor_unittest_DEFINES := \
         USE_FBUS_MASTER=
 
+fbus_master_unittest_SRC := \
+        $(USER_DIR)/drivers/fbus_master.c \
+        $(USER_DIR)/rx/frsky_crc.c
+
+fbus_master_unittest_DEFINES := \
+        USE_FBUS_MASTER=
+
 setpoint_unittest_SRC := \
         $(USER_DIR)/flight/setpoint.c \
 		$(USER_DIR)/build/debug.c \

@@ -22,6 +22,9 @@
 #include "pg/bus_servo.h"
 
 #define FBUS_MASTER_CHANNELS 16
+// Analog channels plus the two digital channels sent in the flags byte
+#define FBUS_MASTER_DIGITAL_CHANNELS 2
+#define FBUS_MASTER_ALL_CHANNELS (FBUS_MASTER_CHANNELS + FBUS_MASTER_DIGITAL_CHANNELS)
 
 #define FBUS_MIN 192
 #define FBUS_MAX 1792

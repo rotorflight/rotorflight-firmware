@@ -718,56 +718,65 @@ void fbusSensorObservePhysicalId(uint8_t physicalId)
 
 void fbusSensorUpdate(timeUs_t currentTimeUs)
 {
-    if (fbusGps.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusGps.lastUpdateUs) > 1000000) {
-        fbusGps.hasPosition = false;
-        fbusGps.hasAltitude = false;
-        fbusGps.hasSpeed = false;
-        fbusGps.hasCourse = false;
-        fbusGps.hasTime = false;
-        fbusGps.hasDate = false;
-    }
-    
-    if (fbusServo.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusServo.lastUpdateUs) > 1000000) {
-        fbusServo.hasData = false;
-    }
+    // fbusSensorProcessData() runs in the FBUS master UART RX callback and writes
+    // these structs: clear stale flags and copy the GPS data with it held off,
+    // so a frame arriving halfway is neither lost nor half applied.
+    fbusGpsData_t gps;
 
-    if (fbusCurrent.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusCurrent.lastUpdateUs) > 1000000) {
-        fbusCurrent.hasCurrent = false;
-        fbusCurrent.hasVoltage = false;
-        fbusCurrent.hasHighPrecisionCurrent = false;
-    }
+    ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+        if (fbusGps.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusGps.lastUpdateUs) > 1000000) {
+            fbusGps.hasPosition = false;
+            fbusGps.hasAltitude = false;
+            fbusGps.hasSpeed = false;
+            fbusGps.hasCourse = false;
+            fbusGps.hasTime = false;
+            fbusGps.hasDate = false;
+        }
 
-    if (fbusEsc.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusEsc.lastUpdateUs) > 1000000) {
-        fbusEsc.hasPower = false;
-        fbusEsc.hasRpm = false;
-        fbusEsc.hasConsumption = false;
-        fbusEsc.hasTemperature = false;
-    }
+        if (fbusServo.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusServo.lastUpdateUs) > 1000000) {
+            fbusServo.hasData = false;
+        }
 
-    if (fbusFlvss.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusFlvss.lastUpdateUs) > 1000000) {
-        memset(fbusFlvss.cellVoltageCentiVolts, 0, sizeof(fbusFlvss.cellVoltageCentiVolts));
-        fbusFlvss.voltageCentiVolts = 0;
-        fbusFlvss.cellCount = 0;
-        fbusFlvss.hasVoltage = false;
+        if (fbusCurrent.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusCurrent.lastUpdateUs) > 1000000) {
+            fbusCurrent.hasCurrent = false;
+            fbusCurrent.hasVoltage = false;
+            fbusCurrent.hasHighPrecisionCurrent = false;
+        }
+
+        if (fbusEsc.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusEsc.lastUpdateUs) > 1000000) {
+            fbusEsc.hasPower = false;
+            fbusEsc.hasRpm = false;
+            fbusEsc.hasConsumption = false;
+            fbusEsc.hasTemperature = false;
+        }
+
+        if (fbusFlvss.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusFlvss.lastUpdateUs) > 1000000) {
+            memset(fbusFlvss.cellVoltageCentiVolts, 0, sizeof(fbusFlvss.cellVoltageCentiVolts));
+            fbusFlvss.voltageCentiVolts = 0;
+            fbusFlvss.cellCount = 0;
+            fbusFlvss.hasVoltage = false;
+        }
+
+        gps = fbusGps;
     }
 
 #ifdef USE_GPS
     if (gpsUsesFbusTransport()) {
-        if (fbusGps.hasPosition) {
-            gpsSol.llh.lat = fbusGps.latitude;
-            gpsSol.llh.lon = fbusGps.longitude;
+        if (gps.hasPosition) {
+            gpsSol.llh.lat = gps.latitude;
+            gpsSol.llh.lon = gps.longitude;
 
-            if (fbusGps.hasAltitude) {
-                gpsSol.llh.altCm = fbusGps.altitudeCm;
+            if (gps.hasAltitude) {
+                gpsSol.llh.altCm = gps.altitudeCm;
             }
 
-            if (fbusGps.hasSpeed) {
-                gpsSol.groundSpeed = fbusGpsConvertSpeed(fbusGps.speedMilliKnots);
+            if (gps.hasSpeed) {
+                gpsSol.groundSpeed = fbusGpsConvertSpeed(gps.speedMilliKnots);
                 gpsSol.speed3d = gpsSol.groundSpeed;
             }
 
-            if (fbusGps.hasCourse) {
-                gpsSol.groundCourse = fbusGps.courseDeg;
+            if (gps.hasCourse) {
+                gpsSol.groundCourse = gps.courseDeg;
             }
 
             gpsSol.numSat = 5;
@@ -781,6 +790,8 @@ void fbusSensorUpdate(timeUs_t currentTimeUs)
             gpsSol.numSat = 0;
         }
     }
+#else
+    UNUSED(gps);
 #endif
 }
 
