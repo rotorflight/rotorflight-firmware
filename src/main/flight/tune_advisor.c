@@ -45,9 +45,14 @@
 // flip moves roll too); settled, because a slow rebound is still moving the heli until the
 // end of TA_RELEASE_WINDOW.
 //
-// Everything accumulates across flights, so the numbers firm up, and is cleared when the tune
-// changes (checked when arming, and in flight after a profile switch, an adjustment or an MSP
-// write of the tune) or on MSP2_CLEAR_TUNE_ADVISOR.
+// Tunes. Statistics never mix two tunes: the tune is checked when arming, and in flight after a
+// profile switch, an adjustment or an MSP write of the tune. There are two sets. Switching to
+// another PID or rate profile keeps the set of the profile left, so a pilot who flies on one
+// profile and lands on another still has the flight when the radio reads it after the disarm;
+// switching back continues it. A third profile replaces the set with less data. Editing a profile
+// drops the sets measured on its old values. The set reported is the one with more data from the
+// last flight, together with the tune it was measured on, which need not be the active one.
+// Everything accumulates across flights, so the numbers firm up, until MSP2_CLEAR_TUNE_ADVISOR.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -103,11 +108,20 @@ typedef struct {
     uint16_t since;             // samples since release
 } taRelease_t;
 
+// Running state of one axis: follows the last samples, whatever the tune
 typedef struct {
     float spHist[TA_LAG_MAX + 1];
     float deflHist[TA_LAG_MAX + 1];
     bool okHist[TA_LAG_MAX + 1];    // sample was usable for the FF match
 
+    taRelease_t rel;
+
+    float shakeLp;              // slow part of the gyro, removed before the shake is measured
+    uint16_t shakeQuiet;        // samples the stick has been centred
+} taAxis_t;
+
+// Statistics of one axis on one tune
+typedef struct {
     taSums_t lag[TA_LAG_MAX + 1];
     uint8_t bestLag;
     taSums_t spBand[TA_SP_BAND_COUNT];
@@ -119,7 +133,6 @@ typedef struct {
     float fullSetpoint;         // sum of |setpoint|
     float fullMaxRate;
 
-    taRelease_t rel;
     uint16_t releases;
     uint16_t bigRebounds;
     float sumRebound;
@@ -127,17 +140,24 @@ typedef struct {
     float sumCounter;
     float sumIterm;
 
-    float shakeLp;              // slow part of the gyro, removed before the shake is measured
-    uint16_t shakeQuiet;        // samples the stick has been centred
     uint32_t shakeCount;
     float shakeSumSq;
-} taAxis_t;
+} taStats_t;
+
+// Statistics measured on one tune
+typedef struct {
+    tuneAdvisorTune_t tune;
+    uint32_t validSamples;
+    uint32_t flightSamples;     // validSamples of the current or last flight
+    taStats_t axis[XYZ_AXIS_COUNT];
+} taSet_t;
 
 typedef struct {
     taAxis_t axis[XYZ_AXIS_COUNT];
+    taSet_t set[2];
+    uint8_t active;             // the set being counted into
     uint8_t histPos;
     uint32_t sampleCount;       // samples processed since reset, for the history fill
-    uint32_t validSamples;
     uint16_t sinceMotion;       // samples since the body last rotated at TA_MOTION_RATE
     bool collecting;
 
@@ -147,9 +167,8 @@ typedef struct {
     uint16_t accCount;
     bool accValid;
     float accTime;
-    uint32_t signature;
     bool wasArmed;
-    bool tuneChanged;           // a profile or an adjusted setting changed: check the signature
+    bool tuneChanged;           // a profile or an adjusted setting changed: check the tune
 #endif
 } tuneAdvisor_t;
 
@@ -157,14 +176,84 @@ static tuneAdvisor_t ta;
 
 void tuneAdvisorReset(void)
 {
-#ifndef UNIT_TEST
-    const uint32_t signature = ta.signature;
-#endif
+    const tuneAdvisorTune_t tune = ta.set[ta.active].tune;
+
     memset(&ta, 0, sizeof(ta));
     ta.sinceMotion = UINT16_MAX;
-#ifndef UNIT_TEST
-    ta.signature = signature;
-#endif
+    ta.set[ta.active].tune = tune;
+}
+
+static bool sameTune(const tuneAdvisorTune_t *a, const tuneAdvisorTune_t *b)
+{
+    return a->pidProfile == b->pidProfile && a->pidHash == b->pidHash &&
+        a->rateProfile == b->rateProfile && a->rateHash == b->rateHash;
+}
+
+// Same profile, other values: whatever was measured on the old ones is out of date
+static bool tuneEdited(const tuneAdvisorTune_t *a, const tuneAdvisorTune_t *b)
+{
+    return (a->pidProfile == b->pidProfile && a->pidHash != b->pidHash) ||
+        (a->rateProfile == b->rateProfile && a->rateHash != b->rateHash);
+}
+
+// The last flight decides; with none in either set, everything counted since the clear
+static bool hasMoreData(const taSet_t *a, const taSet_t *b)
+{
+    if (a->flightSamples != b->flightSamples)
+        return a->flightSamples > b->flightSamples;
+
+    return a->validSamples > b->validSamples;
+}
+
+static const taSet_t *reportedSet(void)
+{
+    const taSet_t *active = &ta.set[ta.active];
+    const taSet_t *kept = &ta.set[ta.active ^ 1];
+
+    return hasMoreData(kept, active) ? kept : active;
+}
+
+void tuneAdvisorStartFlight(void)
+{
+    ta.set[0].flightSamples = 0;
+    ta.set[1].flightSamples = 0;
+}
+
+bool tuneAdvisorSetTune(const tuneAdvisorTune_t *tune)
+{
+    if (sameTune(&ta.set[ta.active].tune, tune))
+        return false;
+
+    for (int i = 0; i < 2; i++) {
+        if (tuneEdited(&ta.set[i].tune, tune))
+            memset(&ta.set[i], 0, sizeof(ta.set[i]));
+    }
+
+    const uint8_t other = ta.active ^ 1;
+
+    if (sameTune(&ta.set[other].tune, tune)) {
+        ta.active = other;
+    }
+    else {
+        if (hasMoreData(&ta.set[ta.active], &ta.set[other]))
+            ta.active = other;
+        memset(&ta.set[ta.active], 0, sizeof(ta.set[ta.active]));
+        ta.set[ta.active].tune = *tune;
+    }
+
+    // Stick history, releases and centred time began on the other tune
+    memset(ta.axis, 0, sizeof(ta.axis));
+
+    return true;
+}
+
+bool tuneAdvisorGetTune(tuneAdvisorTune_t *out)
+{
+    const taSet_t *set = reportedSet();
+
+    *out = set->tune;
+
+    return set->validSamples > 0;
 }
 
 static void addSums(taSums_t *s, float a, float b)
@@ -186,15 +275,15 @@ static float sumsCorr(const taSums_t *s)
     return (d > 0) ? s->ab / sqrtf(d) : 0;
 }
 
-static void updateBestLag(taAxis_t *ax)
+static void updateBestLag(taStats_t *st)
 {
     float best = -2;
     for (int lag = 0; lag <= TA_LAG_MAX; lag++) {
-        if (ax->lag[lag].count > 0) {
-            const float r = sumsCorr(&ax->lag[lag]);
+        if (st->lag[lag].count > 0) {
+            const float r = sumsCorr(&st->lag[lag]);
             if (r > best) {
                 best = r;
-                ax->bestLag = lag;
+                st->bestLag = lag;
             }
         }
     }
@@ -206,7 +295,7 @@ static bool ffUsable(float setpoint, bool saturated)
     return a >= TA_SP_MIN && !saturated;
 }
 
-static void processFeedforward(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
+static void processFeedforward(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
 {
     const float sp = s->setpoint[axis];
     const float gyro = s->gyro[axis];
@@ -224,13 +313,13 @@ static void processFeedforward(taAxis_t *ax, const tuneAdvisorSample_t *s, int a
         const uint8_t i = (pos + TA_LAG_MAX + 1 - lag) % (TA_LAG_MAX + 1);
         const float a = ax->spHist[i];
         if (ax->okHist[i] && fabsf(a) < TA_SP_HIGH)
-            addSums(&ax->lag[lag], a, gyro);
+            addSums(&st->lag[lag], a, gyro);
     }
 
-    if (ax->bestLag >= filled)
+    if (st->bestLag >= filled)
         return;
 
-    const uint8_t i = (pos + TA_LAG_MAX + 1 - ax->bestLag) % (TA_LAG_MAX + 1);
+    const uint8_t i = (pos + TA_LAG_MAX + 1 - st->bestLag) % (TA_LAG_MAX + 1);
     const float a = ax->spHist[i];
 
     if (!ax->okHist[i])
@@ -238,19 +327,19 @@ static void processFeedforward(taAxis_t *ax, const tuneAdvisorSample_t *s, int a
 
     const float mag = fabsf(a);
     const int band = (mag < TA_SP_MID) ? TA_SP_BAND_LOW : (mag < TA_SP_HIGH) ? TA_SP_BAND_MID : TA_SP_BAND_HIGH;
-    addSums(&ax->spBand[band], a, gyro);
+    addSums(&st->spBand[band], a, gyro);
 
     if (mag < TA_SP_HIGH) {
         const int coll = (s->collective < TA_COLL_LOW) ? TA_COLL_BAND_LOW : (s->collective < TA_COLL_HIGH) ? TA_COLL_BAND_MID : TA_COLL_BAND_HIGH;
-        addSums(&ax->collBand[coll], a, gyro);
+        addSums(&st->collBand[coll], a, gyro);
     }
 }
 
 // Rate now against the full-stick request one best-lag ago, as for the FF match. Direction comes
 // from the setpoint, not the stick: yaw is negated between the two (setpoint.c).
-static void processFullStick(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
+static void processFullStick(const taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, uint8_t pos)
 {
-    const uint8_t lag = (ta.sampleCount > (uint32_t)ax->bestLag) ? ax->bestLag : 0;
+    const uint8_t lag = (ta.sampleCount > (uint32_t)st->bestLag) ? st->bestLag : 0;
     const uint8_t i = (pos + TA_LAG_MAX + 1 - lag) % (TA_LAG_MAX + 1);
     const float sp = ax->spHist[i];
 
@@ -260,12 +349,12 @@ static void processFullStick(taAxis_t *ax, const tuneAdvisorSample_t *s, int axi
     const float dir = (sp >= 0) ? 1.0f : -1.0f;
     const float rate = dir * s->gyro[axis];
 
-    ax->fullCount++;
+    st->fullCount++;
     if (s->saturated[axis])
-        ax->fullSatCount++;
-    ax->fullRate += rate;
-    ax->fullSetpoint += fabsf(sp);
-    ax->fullMaxRate = MAX(ax->fullMaxRate, rate);
+        st->fullSatCount++;
+    st->fullRate += rate;
+    st->fullSetpoint += fabsf(sp);
+    st->fullMaxRate = MAX(st->fullMaxRate, rate);
 }
 
 static void releaseStart(taRelease_t *r, float sp, float gyro)
@@ -275,33 +364,31 @@ static void releaseStart(taRelease_t *r, float sp, float gyro)
     r->gyroMax = r->gyroMin = gyro;
 }
 
-static void releaseFinish(taAxis_t *ax)
+static void releaseFinish(taRelease_t *r, taStats_t *st)
 {
-    taRelease_t *r = &ax->rel;
-
     if (r->spPeak >= TA_RELEASE_SP_MIN && r->gyroPeak >= TA_RELEASE_GYRO_MIN) {
         const float rebound = MAX(r->rebound, 0.0f) / r->gyroPeak;
 
-        ax->releases++;
+        st->releases++;
         if (rebound >= TA_REBOUND_BIG)
-            ax->bigRebounds++;
-        ax->sumRebound += rebound;
-        ax->sumOvershoot += r->gyroPeak / r->spPeak;
-        ax->sumCounter += MAX(r->counter, 0.0f);
-        ax->sumIterm += r->iterm;
+            st->bigRebounds++;
+        st->sumRebound += rebound;
+        st->sumOvershoot += r->gyroPeak / r->spPeak;
+        st->sumCounter += MAX(r->counter, 0.0f);
+        st->sumIterm += r->iterm;
     }
 
     r->state = TA_REL_IDLE;
 }
 
-static void processRelease(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis)
+static void processRelease(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis)
 {
     taRelease_t *r = &ax->rel;
     const float sp = s->setpoint[axis];
     const float gyro = s->gyro[axis];
     const bool centred = fabsf(sp) < TA_STICK_CENTER;
 
-    if (!s->valid || ax->releases == UINT16_MAX) {
+    if (!s->valid || st->releases == UINT16_MAX) {
         r->state = TA_REL_IDLE;
         return;
     }
@@ -334,7 +421,7 @@ static void processRelease(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis)
         case TA_REL_RELEASED:
             if (!centred) {
                 if (r->since >= TA_RELEASE_MIN_QUIET)
-                    releaseFinish(ax);
+                    releaseFinish(r, st);
                 releaseStart(r, sp, gyro);
                 break;
             }
@@ -344,13 +431,13 @@ static void processRelease(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis)
             r->rebound = MAX(r->rebound, -r->sign * gyro);
             r->counter = MAX(r->counter, -r->sign * s->feedback[axis]);
             if (r->since >= TA_RELEASE_WINDOW)
-                releaseFinish(ax);
+                releaseFinish(r, st);
             break;
     }
 }
 
 // centred: every axis's setpoint is inside TA_STICK_CENTER
-static void processShake(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis, bool centred)
+static void processShake(taAxis_t *ax, taStats_t *st, const tuneAdvisorSample_t *s, int axis, bool centred)
 {
     const float gyro = s->gyro[axis];
 
@@ -366,8 +453,8 @@ static void processShake(taAxis_t *ax, const tuneAdvisorSample_t *s, int axis, b
     }
 
     const float shake = gyro - ax->shakeLp;
-    ax->shakeCount++;
-    ax->shakeSumSq += shake * shake;
+    st->shakeCount++;
+    st->shakeSumSq += shake * shake;
 }
 
 void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
@@ -384,8 +471,12 @@ void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
     gated.valid = s->valid && ta.sinceMotion <= TA_MOTION_HOLD;
     ta.collecting = gated.valid;
 
-    if (gated.valid)
-        ta.validSamples++;
+    taSet_t *set = &ta.set[ta.active];
+
+    if (gated.valid) {
+        set->validSamples++;
+        set->flightSamples++;
+    }
 
     ta.sampleCount++;
     ta.histPos = (ta.histPos + 1) % (TA_LAG_MAX + 1);
@@ -396,60 +487,61 @@ void tuneAdvisorProcessSample(const tuneAdvisorSample_t *s)
 
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
         taAxis_t *ax = &ta.axis[axis];
+        taStats_t *st = &set->axis[axis];
 
-        processFeedforward(ax, &gated, axis, ta.histPos);
-        processFullStick(ax, &gated, axis, ta.histPos);
-        processRelease(ax, &gated, axis);
-        processShake(ax, &gated, axis, centred);
+        processFeedforward(ax, st, &gated, axis, ta.histPos);
+        processFullStick(ax, st, &gated, axis, ta.histPos);
+        processRelease(ax, st, &gated, axis);
+        processShake(ax, st, &gated, axis, centred);
 
         if ((ta.sampleCount % TA_SAMPLE_HZ) == 0)
-            updateBestLag(ax);
+            updateBestLag(st);
     }
 }
 
 void tuneAdvisorGetAxis(int axis, tuneAdvisorAxis_t *out)
 {
-    const taAxis_t *ax = &ta.axis[axis];
-    const taSums_t *best = &ax->lag[ax->bestLag];
+    const taStats_t *st = &reportedSet()->axis[axis];
+    const taSums_t *best = &st->lag[st->bestLag];
 
     memset(out, 0, sizeof(*out));
 
     out->ffCount = best->count;
     out->ffGain = sumsGain(best);
     out->ffCorr = sumsCorr(best);
-    out->ffLagMs = ax->bestLag * (1000 / TA_SAMPLE_HZ);
+    out->ffLagMs = st->bestLag * (1000 / TA_SAMPLE_HZ);
 
     for (int i = 0; i < TA_SP_BAND_COUNT; i++) {
-        out->spBand[i].gain = sumsGain(&ax->spBand[i]);
-        out->spBand[i].count = ax->spBand[i].count;
+        out->spBand[i].gain = sumsGain(&st->spBand[i]);
+        out->spBand[i].count = st->spBand[i].count;
     }
     for (int i = 0; i < TA_COLL_BAND_COUNT; i++) {
-        out->collBand[i].gain = sumsGain(&ax->collBand[i]);
-        out->collBand[i].count = ax->collBand[i].count;
+        out->collBand[i].gain = sumsGain(&st->collBand[i]);
+        out->collBand[i].count = st->collBand[i].count;
     }
 
-    out->fullCount = ax->fullCount;
-    out->fullSatCount = ax->fullSatCount;
-    out->fullRatio = (ax->fullSetpoint > 0) ? ax->fullRate / ax->fullSetpoint : 0;
-    out->fullMaxRate = ax->fullMaxRate;
+    out->fullCount = st->fullCount;
+    out->fullSatCount = st->fullSatCount;
+    out->fullRatio = (st->fullSetpoint > 0) ? st->fullRate / st->fullSetpoint : 0;
+    out->fullMaxRate = st->fullMaxRate;
 
-    out->releases = ax->releases;
-    out->bigRebounds = ax->bigRebounds;
-    if (ax->releases) {
-        out->meanRebound = ax->sumRebound / ax->releases;
-        out->meanOvershoot = ax->sumOvershoot / ax->releases;
-        out->meanCounter = ax->sumCounter / ax->releases;
-        out->meanIterm = ax->sumIterm / ax->releases;
+    out->releases = st->releases;
+    out->bigRebounds = st->bigRebounds;
+    if (st->releases) {
+        out->meanRebound = st->sumRebound / st->releases;
+        out->meanOvershoot = st->sumOvershoot / st->releases;
+        out->meanCounter = st->sumCounter / st->releases;
+        out->meanIterm = st->sumIterm / st->releases;
     }
 
-    out->shakeCount = ax->shakeCount;
-    if (ax->shakeCount)
-        out->shakeRms = sqrtf(ax->shakeSumSq / ax->shakeCount);
+    out->shakeCount = st->shakeCount;
+    if (st->shakeCount)
+        out->shakeRms = sqrtf(st->shakeSumSq / st->shakeCount);
 }
 
 uint32_t tuneAdvisorGetValidSamples(void)
 {
-    return ta.validSamples;
+    return reportedSet()->validSamples;
 }
 
 bool tuneAdvisorIsCollecting(void)
@@ -468,25 +560,49 @@ static uint32_t hashBytes(uint32_t h, const void *data, size_t len)
     return h;
 }
 
-// Anything that changes what the statistics describe. Checked when arming and after a change in
-// flight (tuneAdvisorTuneChanged()), so the numbers always belong to the tune being flown.
-static uint32_t tuneSignature(void)
+// The hashes cover anything that changes what the statistics describe. Worked out when arming and
+// after a change in flight (tuneAdvisorTuneChanged()), so the numbers always belong to one tune.
+void tuneAdvisorReadTune(tuneAdvisorTune_t *tune)
 {
-    uint32_t h = 2166136261u;
-    const uint8_t profiles[2] = { getCurrentPidProfileIndex(), getCurrentControlRateProfileIndex() };
+    const pidProfile_t *pid = currentPidProfile;
+    const controlRateConfig_t *rate = currentControlRateProfile;
+    uint32_t h;
 
-    h = hashBytes(h, profiles, sizeof(profiles));
-    h = hashBytes(h, currentPidProfile->pid, sizeof(currentPidProfile->pid));
-    h = hashBytes(h, &currentPidProfile->cyclic_master_gain, sizeof(currentPidProfile->cyclic_master_gain));
-    h = hashBytes(h, &currentPidProfile->yaw_master_gain, sizeof(currentPidProfile->yaw_master_gain));
-    h = hashBytes(h, currentPidProfile->iterm_relax_cutoff, sizeof(currentPidProfile->iterm_relax_cutoff));
-    h = hashBytes(h, &currentPidProfile->pid_mode, sizeof(currentPidProfile->pid_mode));
-    h = hashBytes(h, &currentControlRateProfile->rates_type, sizeof(currentControlRateProfile->rates_type));
-    h = hashBytes(h, currentControlRateProfile->rcRates, sizeof(currentControlRateProfile->rcRates));
-    h = hashBytes(h, currentControlRateProfile->rcExpo, sizeof(currentControlRateProfile->rcExpo));
-    h = hashBytes(h, currentControlRateProfile->sRates, sizeof(currentControlRateProfile->sRates));
+    memset(tune, 0, sizeof(*tune));
 
-    return h;
+    tune->pidProfile = getCurrentPidProfileIndex();
+    tune->rateProfile = getCurrentControlRateProfileIndex();
+
+    h = 2166136261u;
+    h = hashBytes(h, pid->pid, sizeof(pid->pid));
+    h = hashBytes(h, &pid->cyclic_master_gain, sizeof(pid->cyclic_master_gain));
+    h = hashBytes(h, &pid->yaw_master_gain, sizeof(pid->yaw_master_gain));
+    h = hashBytes(h, &pid->iterm_relax_type, sizeof(pid->iterm_relax_type));
+    h = hashBytes(h, pid->iterm_relax_cutoff, sizeof(pid->iterm_relax_cutoff));
+    h = hashBytes(h, &pid->pid_mode, sizeof(pid->pid_mode));
+    tune->pidHash = h;
+
+    h = 2166136261u;
+    h = hashBytes(h, &rate->rates_type, sizeof(rate->rates_type));
+    h = hashBytes(h, rate->rcRates, sizeof(rate->rcRates));
+    h = hashBytes(h, rate->rcExpo, sizeof(rate->rcExpo));
+    h = hashBytes(h, rate->sRates, sizeof(rate->sRates));
+    h = hashBytes(h, &rate->cyclic_polar, sizeof(rate->cyclic_polar));
+    h = hashBytes(h, &rate->cyclic_ring, sizeof(rate->cyclic_ring));
+    tune->rateHash = h;
+
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+        tune->P[axis] = pid->pid[axis].P;
+        tune->F[axis] = pid->pid[axis].F;
+        tune->B[axis] = pid->pid[axis].B;
+        tune->relaxCutoff[axis] = pid->iterm_relax_cutoff[axis];
+        tune->rcRate[axis] = rate->rcRates[axis];
+        tune->sRate[axis] = rate->sRates[axis];
+    }
+    tune->relaxType = pid->iterm_relax_type;
+    tune->ratesType = rate->rates_type;
+    tune->cyclicPolar = rate->cyclic_polar;
+    tune->cyclicRing = rate->cyclic_ring;
 }
 
 static bool plainRateFlight(void)
@@ -506,11 +622,11 @@ void tuneAdvisorUpdate(float dT)
     const bool armed = ARMING_FLAG(ARMED);
 
     if (armed && !ta.wasArmed) {
-        const uint32_t signature = tuneSignature();
-        if (signature != ta.signature) {
-            tuneAdvisorReset();
-            ta.signature = signature;
-        }
+        tuneAdvisorTune_t tune;
+        tuneAdvisorReadTune(&tune);
+        tuneAdvisorStartFlight();
+        tuneAdvisorSetTune(&tune);
+        ta.tuneChanged = false;
     }
     ta.wasArmed = armed;
 
@@ -538,16 +654,16 @@ void tuneAdvisorUpdate(float dT)
     if (ta.accTime < 1.0f / TA_SAMPLE_HZ)
         return;
 
-    // A profile switch or an adjustment in flight changes the tune too: start again from the
-    // new one, so the statistics never mix two tunes. The signature is only worked out again
-    // after tuneAdvisorTuneChanged() was called, not on every sample.
+    // A profile switch or an adjustment in flight changes the tune too. The sample it happened
+    // in belongs to neither tune and is dropped. The tune is only read again after
+    // tuneAdvisorTuneChanged() was called, not on every sample.
     if (armed && ta.tuneChanged) {
+        tuneAdvisorTune_t tune;
+        tuneAdvisorReadTune(&tune);
         ta.tuneChanged = false;
-        const uint32_t signature = tuneSignature();
-        if (signature != ta.signature) {
-            tuneAdvisorReset();
-            ta.signature = signature;
-            ta.wasArmed = armed;
+        if (tuneAdvisorSetTune(&tune)) {
+            ta.accCount = 0;
+            ta.accTime = 0;
             return;
         }
     }
