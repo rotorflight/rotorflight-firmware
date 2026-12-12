@@ -3796,6 +3796,225 @@ static serialReceiveCallbackPtr graupnerSensorInit(void)
     return rrfsmDataReceive;
 }
 
+
+/*
+ * Futaba S.BUS2 Telemetry
+ *
+ *    - Futaba ESCs (MC-980H/A, MC-9130H/A, MC-9200H/A) send their telemetry
+ *      through the Futaba SBM-2 module, an S.BUS2 sensor
+ *    - Serial protocol 100000,8E2, inverted, half duplex (one wire)
+ *    - The FC is the S.BUS2 master, in place of the receiver: it sends an
+ *      S.BUS frame and the sensors answer in time slots after it
+ *    - The frame's end byte 0x04/0x14/0x24/0x34 selects slot page 0..3
+ *    - 8 slots per page: the first 2ms after the frame, then one every 660us
+ *    - Slot reply: slot id, data[0], data[1]
+ *    - Slot id of slot n: 0x03, page in bits 4..3, (n & 7) bit-reversed in
+ *      bits 7..5 (see sbus2SlotIds[] in telemetry/sbus2.c)
+ *
+ * ESC Sensor
+ * ――――――――――――――――――――――――――――――――――――――――――――――――――――――――
+ *    The ESC uses 8 consecutive slots from the start slot set when the
+ *    sensor is registered on the radio. The start slot is detected here as
+ *    the lowest slot that answers, so no other sensor may sit below it.
+ *
+ *    Slot layout as the Kontronik / Scorpion ESC sensors (the layout
+ *    telemetry/sbus2_sensors.c sends), Big-Endian:
+ *
+ *      +0:     Voltage (0.01V, bit 15 set)
+ *      +1:     Consumption (mAh)
+ *      +2:     RPM / 6
+ *      +3:     Current (0.01A)
+ *      +4:     Temperature (°C)
+ *      +5:     BEC temperature (°C)
+ *      +6:     BEC current (0.01A)
+ *      +7:     PWM (%)
+ *
+ *    Debug mode ESC_SENSOR holds the 8 raw slot values for this protocol,
+ *    to check the layout against what the radio shows.
+ *
+ */
+
+#define SBUS2_FRAME_LENGTH          25
+#define SBUS2_PAGE_COUNT            4
+#define SBUS2_SLOTS_PER_PAGE        8
+#define SBUS2_SLOT_COUNT_TOTAL      (SBUS2_PAGE_COUNT * SBUS2_SLOTS_PER_PAGE)
+#define SBUS2_SLOT_LENGTH           3
+#define SBUS2_ESC_SLOTS             8
+
+#define SBUS2_BOOT_DELAY_MS         2000
+// Frame (25 bytes * 120us = 3ms) + 2ms + 8 slots * 660us = 10.3ms, plus margin
+#define SBUS2_FRAME_PERIOD_US       14000
+// Own frame echoed back on the single wire
+#define SBUS2_ECHO_TIME_US          3500
+// Slot bytes come back to back (120us each), slots are 660us apart
+#define SBUS2_SLOT_GAP_US           200
+#define SBUS2_DATA_TIMEOUT_US       500000
+
+static uint8_t sbus2Frame[SBUS2_FRAME_LENGTH];
+static uint8_t sbus2Page = 0;
+static bool sbus2Booted = false;
+
+static volatile timeUs_t sbus2FrameSentUs = 0;
+static volatile uint8_t sbus2FramePage = 0;
+static volatile timeUs_t sbus2LastByteUs = 0;
+static volatile uint8_t sbus2SlotBytes = 0;
+static uint8_t sbus2SlotBuffer[SBUS2_SLOT_LENGTH];
+
+static volatile uint16_t sbus2SlotData[SBUS2_SLOT_COUNT_TOTAL];
+static volatile uint32_t sbus2SlotSeen = 0;
+
+// Slot number from a slot id, or -1
+static int sbus2SlotNumber(uint8_t id)
+{
+    if ((id & 0x07) != 0x03)
+        return -1;
+
+    const uint8_t rev = id >> 5;
+    const uint8_t pos = ((rev & 1) << 2) | (rev & 2) | ((rev & 4) >> 2);
+    const uint8_t page = ((id & 0x10) ? 1 : 0) | ((id & 0x08) ? 2 : 0);
+
+    return page * SBUS2_SLOTS_PER_PAGE + pos;
+}
+
+static FAST_CODE void sbus2DataReceive(uint16_t c, void *data)
+{
+    UNUSED(data);
+
+    const timeUs_t nowUs = microsISR();
+
+    // don't listen to self
+    if (cmpTimeUs(nowUs, sbus2FrameSentUs) < SBUS2_ECHO_TIME_US)
+        return;
+
+    totalByteCount++;
+
+    // a gap starts the next slot reply
+    if (cmpTimeUs(nowUs, sbus2LastByteUs) > SBUS2_SLOT_GAP_US)
+        sbus2SlotBytes = 0;
+
+    sbus2LastByteUs = nowUs;
+
+    if (sbus2SlotBytes < SBUS2_SLOT_LENGTH) {
+        sbus2SlotBuffer[sbus2SlotBytes++] = c;
+
+        if (sbus2SlotBytes == SBUS2_SLOT_LENGTH) {
+            const int slot = sbus2SlotNumber(sbus2SlotBuffer[0]);
+
+            // a slot of the page just requested
+            if (slot >= 0 && slot / SBUS2_SLOTS_PER_PAGE == sbus2FramePage) {
+                sbus2SlotData[slot] = sbus2SlotBuffer[1] << 8 | sbus2SlotBuffer[2];
+                sbus2SlotSeen |= 1U << slot;
+                syncCount++;
+            }
+            else {
+                totalSyncErrorCount++;
+            }
+        }
+    }
+}
+
+static void sbus2DecodeEsc(timeUs_t currentTimeUs)
+{
+    // slot 0 is the receiver's own
+    const uint32_t seen = sbus2SlotSeen & ~1U;
+
+    sbus2SlotSeen = 0;
+
+    if (seen == 0)
+        return;
+
+    const unsigned start = __builtin_ctz(seen);
+
+    if (start + SBUS2_ESC_SLOTS > SBUS2_SLOT_COUNT_TOTAL) {
+        totalCrcErrorCount++;
+        return;
+    }
+
+    const uint32_t mask = ((1U << SBUS2_ESC_SLOTS) - 1) << start;
+
+    // wait for all slots of the sensor
+    if ((seen & mask) != mask) {
+        totalCrcErrorCount++;
+        return;
+    }
+
+    const volatile uint16_t *slot = &sbus2SlotData[start];
+
+    const uint16_t voltage = slot[0] & 0x7FFF;
+    const uint16_t capacity = slot[1];
+    const uint32_t rpm = slot[2] * 6;
+    const uint16_t current = slot[3];
+    const int16_t temp = (int16_t)slot[4];
+    const int16_t becTemp = (int16_t)slot[5];
+    const uint16_t becCurrent = slot[6];
+    const uint16_t pwm = slot[7];
+
+    escSensorData[0].age = 0;
+    escSensorData[0].erpm = rpm;
+    escSensorData[0].pwm = pwm * 10;
+    escSensorData[0].voltage = applyVoltageCorrection(voltage * 10);
+    escSensorData[0].current = applyCurrentCorrection(current * 10);
+    escSensorData[0].consumption = applyConsumptionCorrection(capacity);
+    escSensorData[0].temperature = temp * 10;
+    escSensorData[0].temperature2 = becTemp * 10;
+    escSensorData[0].bec_current = becCurrent * 10;
+
+    for (int i = 0; i < SBUS2_ESC_SLOTS; i++) {
+        DEBUG(ESC_SENSOR, i, slot[i]);
+    }
+
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_RPM, rpm);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_PWM, pwm);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_TEMP, temp);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_VOLTAGE, voltage);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CURRENT, current);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CAPACITY, capacity);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_EXTRA, start);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_AGE, 0);
+
+    combinedNeedsUpdate = true;
+    dataUpdateUs = currentTimeUs;
+    totalFrameCount++;
+}
+
+static void sbus2SendFrame(void)
+{
+    // No channel data: all channels at 0, no flags
+    memset(sbus2Frame, 0, sizeof(sbus2Frame));
+    sbus2Frame[0] = 0x0F;
+    sbus2Frame[SBUS2_FRAME_LENGTH - 1] = 0x04 | (sbus2Page << 4);
+
+    sbus2FramePage = sbus2Page;
+    sbus2FrameSentUs = micros();
+    sbus2SlotBytes = 0;
+
+    serialWriteBuf(escSensorPort, sbus2Frame, SBUS2_FRAME_LENGTH);
+
+    sbus2Page = (sbus2Page + 1) % SBUS2_PAGE_COUNT;
+}
+
+static void sbus2SensorProcess(timeUs_t currentTimeUs)
+{
+    // wait before initializing
+    if (!sbus2Booted) {
+        if (currentTimeUs / 1000 < SBUS2_BOOT_DELAY_MS)
+            return;
+        sbus2Booted = true;
+    }
+
+    // slots of the last frame still coming in
+    if (sbus2FrameSentUs != 0 && cmpTimeUs(currentTimeUs, sbus2FrameSentUs) < SBUS2_FRAME_PERIOD_US)
+        return;
+
+    // all pages polled, decode
+    if (sbus2FrameSentUs != 0 && sbus2FramePage == SBUS2_PAGE_COUNT - 1)
+        sbus2DecodeEsc(currentTimeUs);
+
+    checkFrameTimeout(currentTimeUs, SBUS2_DATA_TIMEOUT_US);
+
+    sbus2SendFrame();
+}
+
 /*
  * XDFLY
  *
@@ -4424,6 +4643,9 @@ void escSensorProcess(timeUs_t currentTimeUs)
             case ESC_SENSOR_PROTO_RECORD:
                 recordSensorProcess(currentTimeUs);
                 break;
+            case ESC_SENSOR_PROTO_SBUS2:
+                sbus2SensorProcess(currentTimeUs);
+                break;
         }
 
         DEBUG(ESC_SENSOR_FRAME, DEBUG_FRAME_BYTE_COUNT, totalByteCount);
@@ -4445,6 +4667,7 @@ void INIT_CODE validateAndFixEscSensorConfig(void)
 {
     switch (escSensorConfig()->protocol) {
         case ESC_SENSOR_PROTO_GRAUPNER:
+        case ESC_SENSOR_PROTO_SBUS2:
             escSensorConfigMutable()->halfDuplex = true;
             break;
 #ifdef USE_TELEMETRY_CASTLE
@@ -4545,6 +4768,12 @@ bool INIT_CODE escSensorInit(void)
         case ESC_SENSOR_PROTO_RECORD:
             baudrate = baudRates[portConfig->telemetry_baudrateIndex];
             break;
+        case ESC_SENSOR_PROTO_SBUS2:
+            callback = sbus2DataReceive;
+            baudrate = 100000;
+            options = SERIAL_STOPBITS_2 | SERIAL_PARITY_EVEN | SERIAL_INVERTED | SERIAL_BIDIR |
+                (escSensorConfig()->pinSwap ? SERIAL_PINSWAP : SERIAL_NOSWAP);
+            break;
     }
 
     if (baudrate) {
@@ -4557,7 +4786,7 @@ bool INIT_CODE escSensorInit(void)
 
 // ESC telemetry wiring auto-detect - mirrors rx/rx.c's rxSerialTrial*
 // mechanism applied to this port's halfDuplex/pinSwap instead. No `inverted` bit to test - escSensorInit()
-// above always opens SERIAL_NOT_INVERTED - so this is a 4-combo search.
+// above opens every protocol with a fixed inversion (S.BUS2 inverted, the rest not) - so this is a 4-combo search.
 //
 // Detection differs from the RX version: rather than a decaying "signal
 // received" boolean (which flickered false between frames for any protocol
@@ -4613,13 +4842,14 @@ static bool escSensorTrialSupported(void)
     return findSerialPortConfig(FUNCTION_ESC_SENSOR) != NULL;
 }
 
-// Graupner is request/response over a single wire and requires half-duplex
+// Graupner and S.BUS2 are request/response over a single wire and require half-duplex
 // to function at all (validateAndFixEscSensorConfig() forces it on for this
 // reason) - varying it during a trial can only ever fail half the combos for
 // no informational gain, so pin it rather than waste them.
 static bool escSensorTrialForcesHalfDuplex(void)
 {
-    return escSensorConfig()->protocol == ESC_SENSOR_PROTO_GRAUPNER;
+    return escSensorConfig()->protocol == ESC_SENSOR_PROTO_GRAUPNER ||
+           escSensorConfig()->protocol == ESC_SENSOR_PROTO_SBUS2;
 }
 
 static timeMs_t escSensorTrialSettleMs(void)
@@ -4633,6 +4863,7 @@ static timeMs_t escSensorTrialSettleMs(void)
     case ESC_SENSOR_PROTO_XDFLY:
     case ESC_SENSOR_PROTO_ZTW:
     case ESC_SENSOR_PROTO_OMPHOBBY:
+    case ESC_SENSOR_PROTO_SBUS2:
         return ESC_SENSOR_TRIAL_HANDSHAKE_SETTLE_MS;
     default:
         return ESC_SENSOR_TRIAL_DEFAULT_SETTLE_MS;
