@@ -145,8 +145,8 @@ static int getFbusSensorValue(uint8_t sensorIndex)
     
     // Get configured physical ID for this sensor slot
     uint8_t physicalId = fbusMasterConfig()->forwardedSensors[sensorIndex];
-    if (physicalId > FBUS_MAX_PHYS_ID) {
-        return 0;  // Sensor slot not configured
+    if (!fbusSensorIsForwardablePhysicalId(physicalId)) {
+        return 0;  // Sensor slot not configured, or an ID the FC uses itself
     }
     
     // Get latest sensor frame from the forwarding buffer without consuming it.
@@ -589,21 +589,21 @@ bool telemetrySensorActive(sensor_id_e id)
 
 #ifdef USE_FBUS_MASTER
         case TELEM_FBUS_SENSOR_1:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[0] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[0]);
         case TELEM_FBUS_SENSOR_2:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[1] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[1]);
         case TELEM_FBUS_SENSOR_3:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[2] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[2]);
         case TELEM_FBUS_SENSOR_4:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[3] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[3]);
         case TELEM_FBUS_SENSOR_5:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[4] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[4]);
         case TELEM_FBUS_SENSOR_6:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[5] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[5]);
         case TELEM_FBUS_SENSOR_7:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[6] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[6]);
         case TELEM_FBUS_SENSOR_8:
-            return CHECK_FBUS_SPORT_MASTER_ENABLED() && (fbusMasterConfig()->forwardedSensors[7] <= FBUS_MAX_PHYS_ID);
+            return CHECK_FBUS_SPORT_MASTER_ENABLED() && fbusSensorIsForwardablePhysicalId(fbusMasterConfig()->forwardedSensors[7]);
 #endif
 
         default:

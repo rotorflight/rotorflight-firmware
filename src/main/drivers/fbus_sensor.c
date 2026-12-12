@@ -335,13 +335,34 @@ static fbusObservedSensor_t* trackObservedSensor(uint8_t physicalId, uint16_t ap
     return sensor;
 }
 
+bool fbusSensorIsForwardablePhysicalId(uint8_t physicalId)
+{
+    return physicalId < FBUS_MAX_PHYSICAL_ID && physicalId != FBUS_FC_MSP_PHYSICAL_ID &&
+           physicalId != FBUS_FC_COMMON_PHYSICAL_ID;
+}
+
+bool fbusSensorFixForwardedIds(uint8_t *physicalIds, uint8_t count)
+{
+    bool fixed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (physicalIds[i] != FBUS_INVALID_PHYSICAL_ID && !fbusSensorIsForwardablePhysicalId(physicalIds[i])) {
+            physicalIds[i] = FBUS_INVALID_PHYSICAL_ID;
+            fixed = true;
+        }
+    }
+    return fixed;
+}
+
 void fbusSensorInitForwarding(void)
 {
     memset(forwardBuffers, 0, sizeof(forwardBuffers));
 
     for (uint8_t i = 0; i < FBUS_SENSOR_MAX_FORWARD_BUFFERS; i++) {
 #ifdef USE_FBUS_MASTER
-        forwardBuffers[i].physicalId = fbusMasterConfig()->forwardedSensors[i];
+        const uint8_t physicalId = fbusMasterConfig()->forwardedSensors[i];
+        // A reserved ID is never answered for, so it must not show as forwarded either
+        forwardBuffers[i].physicalId = fbusSensorIsForwardablePhysicalId(physicalId) ?
+            physicalId : FBUS_INVALID_PHYSICAL_ID;
 #else
         forwardBuffers[i].physicalId = FBUS_INVALID_PHYSICAL_ID;
 #endif

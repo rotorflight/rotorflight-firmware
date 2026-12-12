@@ -4630,6 +4630,9 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             fbusMasterConfigMutable()->forwardedSensors[i] = sbufReadU8(src);
         }
+        // The FC's own IDs (0x0D MSP, 0x1B) cannot be forwarded: clear them,
+        // so the slot reads back as free
+        fbusSensorFixForwardedIds(fbusMasterConfigMutable()->forwardedSensors, FBUS_MASTER_MAX_FORWARDED_SENSORS);
         // Forwarding buffers are only loaded from config at boot -- reload
         // them now so the change is live immediately, without a reboot.
         fbusSensorInitForwarding();

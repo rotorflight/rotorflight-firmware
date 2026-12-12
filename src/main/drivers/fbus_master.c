@@ -65,7 +65,7 @@ enum {
 
 serialPort_t *fbusMasterPort = NULL;
 
-#define FC_COMMON_ID 0x1B
+#define FC_COMMON_ID FBUS_FC_COMMON_PHYSICAL_ID
 typedef enum {
     FBUS_MASTER_SCAN_PHY_ID = 0,
     FBUS_MASTER_QUERY_PHY_ID,
