@@ -2965,16 +2965,19 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // Response format: ready, conflict, duplicateAppId, phyID, appIdOffset, firmwareVersion,
         //                  dataRate, range, direction, pulseType, channel, center(signed),
         //                  holdingStrength, operationSmoothing, deadband, hasExtendedParams,
-        //                  workingMode, maxAngle
+        //                  workingMode, maxAngle, saveState, saveFailedField
         // duplicateAppId is 1 if another discovered servo shares this one's App ID -- see
-        // fbusXactHasDuplicateAppId() in fbus_xact.h. Saving is refused while this is true,
-        // unless the save is itself changing App ID to something now-unique.
+        // fbusXactHasDuplicateAppId() in fbus_xact.h. Saving is refused while this is true.
+        // saveState is the xactSaveState_e of the last MSP_SET_XACT_PARAMS to this servo, and
+        // saveFailedField the first field read back with another value (0xFF: no answer).
         {
             xactServoParams_t params;
             memset(&params, 0, sizeof(params));
             bool ready = false;
             bool conflict = false;
             bool duplicateAppId = false;
+            xactSaveState_e saveState = XACT_SAVE_IDLE;
+            uint8_t saveFailedField = 0;
 
             if (fbusMasterIsEnabled() && sbufBytesRemaining(src) >= 1) {
                 const uint8_t phyID = sbufReadU8(src);
@@ -2982,6 +2985,7 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
                     ready = fbusXactIsServoParamsReady(phyID);
                     conflict = fbusXactHasServoConflict(phyID);
                     duplicateAppId = fbusXactHasDuplicateAppId(phyID);
+                    saveState = fbusXactGetSaveState(phyID, &saveFailedField);
                     if (!ready) {
                         fbusXactRequestParamsRead(phyID);
                     }
@@ -3006,6 +3010,8 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             sbufWriteU8(dst, params.hasExtendedParams ? 1 : 0);
             sbufWriteU8(dst, params.workingMode);         // 0x40, only if hasExtendedParams
             sbufWriteU16(dst, params.maxAngle);           // 0x41, only if hasExtendedParams
+            sbufWriteU8(dst, saveState);
+            sbufWriteU8(dst, saveFailedField);
         }
         break;
 #endif
@@ -4372,8 +4378,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 #ifdef USE_FBUS_MASTER
     case MSP_SET_XACT_SCAN:
         // Start a new sensor discovery phase on the FBUS master link. Not while armed: a
-        // rescan drops the discovered telemetry sensors until they are found again.
-        if (!fbusMasterIsEnabled() || ARMING_FLAG(ARMED)) {
+        // rescan drops the discovered telemetry sensors until they are found again. Nor while
+        // a servo is being saved: the read-back needs it in the servo list.
+        if (!fbusMasterIsEnabled() || ARMING_FLAG(ARMED) || fbusXactIsSaving()) {
             return MSP_RESULT_ERROR;
         }
         fbusXactStartSensorDiscovery();
@@ -4412,7 +4419,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
                 newParams.workingMode = sbufReadU8(src);
                 newParams.maxAngle = sbufReadU16(src);
 
-                // Compare with cache and write only differences
+                // Compare with cache and write only differences. The result of the save is
+                // reported by MSP_XACT_PARAMS once the servo has been read back.
                 if (!fbusXactCompareAndWriteParams(phyID, &newParams)) {
                     return MSP_RESULT_ERROR;
                 }

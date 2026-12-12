@@ -23,8 +23,10 @@
 
 // Frame forwarding configuration
 #define FBUS_FORWARDED_VALUES 16            // App IDs kept per forwarded sensor (an RB sends 9)
-#define FBUS_FORWARDED_STALE_US 1000000     // no data for this long: stop answering for it
-#define FBUS_FORWARDED_REPEAT_US 1000000    // a value not sent for this long is sent again
+// A sensor is polled in turn with every other sensor on the line, and less often while servos
+// are programmed (see fbusMasterPrepareFrame), so allow a few seconds without data
+#define FBUS_FORWARDED_STALE_US 3000000     // no data for this long: stop answering for it
+#define FBUS_FORWARDED_REPEAT_US 500000     // a value not sent for this long is sent again
 #define FBUS_SENSOR_MAX_FORWARD_BUFFERS 8
 
 // FBUS Sensor Physical IDs

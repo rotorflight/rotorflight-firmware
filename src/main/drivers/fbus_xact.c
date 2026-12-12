@@ -15,16 +15,16 @@
  * along with this software. If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "platform.h"
-
-#include "fbus_master.h"
-#include "fbus_xact.h"
-
 #include <stdbool.h>
 #include <string.h>
 
+#include "platform.h"
+
 #include "common/time.h"
 #include "common/utils.h"
+
+#include "drivers/fbus_master.h"
+#include "drivers/fbus_xact.h"
 #include "drivers/time.h"
 #include "fc/runtime_config.h"
 #include "rx/frsky_crc.h"
@@ -37,15 +37,40 @@
 static bool xactInitialized = false;
 
 // XACT servo programming queue. One save queues at most every writable field (13), the
-// Holding Strength companion and the two-step flash save: 16 writes. A save is only queued
-// when all of it fits, so its flash save is never dropped. Room for two saves lets a second
-// one queue while the first is still being sent.
+// Holding Strength companion and the two-step flash save: 16 writes. One save at a time: the
+// next is refused until this one is read back.
 #define XACT_SAVE_MAX_WRITES 16
-#define XACT_QUEUE_SIZE (2 * XACT_SAVE_MAX_WRITES)
+#define XACT_QUEUE_SIZE XACT_SAVE_MAX_WRITES
 static xactServoParam_t xactQueue[XACT_QUEUE_SIZE];
 static uint8_t xactQueueHead = 0;
 static uint8_t xactQueueTail = 0;
 static uint8_t xactQueueCount = 0;
+
+// Each write is followed by data polls for the servo's answer (0x32 with the same field), as
+// for a read. Without an answer in time it is sent once more, then the save goes on: a servo
+// that does not answer writes is caught by the read-back at the end.
+#define XACT_WRITE_ACK_TIMEOUT_US 100000   // 100ms
+#define XACT_WRITE_ATTEMPTS 2
+// After the flash save the servo is left alone this long before it is read back
+#define XACT_FLASH_SETTLE_US 100000        // 100ms
+
+typedef enum {
+    XACT_WRITE_SEND = 0,    // send the write at the head of the queue
+    XACT_WRITE_WAIT_ACK,    // poll for its answer
+    XACT_WRITE_SETTLE,      // all sent: wait before the read-back
+} xactWriteState_e;
+
+static xactWriteState_e xactWriteState = XACT_WRITE_SEND;
+static timeUs_t xactWriteStartUs = 0;
+static uint8_t xactWriteAttempts = 0;
+static volatile bool xactWriteAcked = false;   // set by the UART RX callback
+
+// The save in progress, or the last one
+static xactSaveState_e xactSaveState = XACT_SAVE_IDLE;
+static uint8_t xactSaveServoIndex = 0;
+static uint8_t xactSaveFailedField = 0;
+static xactServoParams_t xactSaveParams;       // the values saved, to compare the read-back with
+static uint16_t xactSaveAppId = 0;             // the App ID the servo has after the save
 
 // XACT servo tracking (separate from general sensor discovery)
 static xactServo_t xactServos[XACT_MAX_SERVOS];
@@ -131,6 +156,54 @@ static void xactStartRead(uint8_t servoIndex)
     xactReadState = XACT_READ_STATE_READING;
 }
 
+// The first field read back with another value than saved, or -1 if every one matches.
+// The extended fields only count on a servo that has them.
+static int xactFirstDifferentField(const xactServoParams_t *saved, const xactServoParams_t *read)
+{
+    if (read->physicalId != saved->physicalId) {
+        return XACT_FIELD_PHYSICAL_ID;
+    }
+    if (read->appIdOffset != saved->appIdOffset) {
+        return XACT_FIELD_APP_ID_BASE;
+    }
+    if (read->dataRate != saved->dataRate) {
+        return XACT_FIELD_DATA_RATE;
+    }
+    if (read->range != saved->range) {
+        return XACT_FIELD_RANGE;
+    }
+    if (read->direction != saved->direction) {
+        return XACT_FIELD_DIRECTION;
+    }
+    if (read->pulseType != saved->pulseType) {
+        return XACT_FIELD_PULSE_TYPE;
+    }
+    if (read->channel != saved->channel) {
+        return XACT_FIELD_CHANNEL;
+    }
+    if (read->center != saved->center) {
+        return XACT_FIELD_CENTER;
+    }
+    if (read->holdingStrength != saved->holdingStrength) {
+        return XACT_FIELD_HOLDING_STRENGTH;
+    }
+    if (read->operationSmoothing != saved->operationSmoothing) {
+        return XACT_FIELD_OPERATION_SMOOTHING;
+    }
+    if (read->deadband != saved->deadband) {
+        return XACT_FIELD_DEADBAND;
+    }
+    if (read->hasExtendedParams && saved->hasExtendedParams) {
+        if (read->workingMode != saved->workingMode) {
+            return XACT_FIELD_WORKING_MODE;
+        }
+        if (read->maxAngle != saved->maxAngle) {
+            return XACT_FIELD_MAX_ANGLE;
+        }
+    }
+    return -1;
+}
+
 // A read is only complete when every field it covered answered. A field that timed out keeps
 // its old cached value (0 after discovery), which must not be shown or compared against as if it
 // were the servo's setting. Firmware Version is the exception: older servos don't answer it, and
@@ -147,6 +220,14 @@ static void xactFinishRead(uint8_t servoIndex)
     const bool complete = (xactServos[servoIndex].answeredFields & required) == required;
     xactServos[servoIndex].paramsReady = complete;
     xactServos[servoIndex].paramsReadFailed = !complete;
+
+    // The read-back after a save: did the servo take every value?
+    if (xactSaveState == XACT_SAVE_VERIFYING && servoIndex == xactSaveServoIndex) {
+        const int field = complete ?
+            xactFirstDifferentField(&xactSaveParams, &xactServoParams[servoIndex]) : XACT_SAVE_NO_ANSWER;
+        xactSaveState = (field < 0) ? XACT_SAVE_OK : XACT_SAVE_FAILED;
+        xactSaveFailedField = (field < 0) ? 0 : field;
+    }
 }
 
 // Move past the current field (whether it was actually answered or timed out) and either start
@@ -198,6 +279,8 @@ void fbusXactInit(void)
     memset(xactServoParams, 0, sizeof(xactServoParams));
     xactServoCount = 0;
     xactReadState = XACT_READ_STATE_IDLE;
+    xactWriteState = XACT_WRITE_SEND;
+    xactSaveState = XACT_SAVE_IDLE;
 }
 
 // Clear all discovered XACT servos
@@ -207,6 +290,11 @@ void fbusXactClearDiscoveredServos(void)
     memset(xactServoParams, 0, sizeof(xactServoParams));
     xactServoCount = 0;
     xactReadState = XACT_READ_STATE_IDLE;
+    // A save being written is not cut short: MSP_SET_XACT_SCAN waits for fbusXactIsSaving().
+    // Any other save state refers to the servos just cleared.
+    if (xactSaveState != XACT_SAVE_WRITING) {
+        xactSaveState = XACT_SAVE_IDLE;
+    }
 
     // Restart FBUS master sensor discovery so it re-scans physical IDs
     fbusMasterStartDiscovery();
@@ -221,7 +309,9 @@ void fbusXactTrackServo(uint8_t phyID, uint16_t appId, timeUs_t currentTimeUs)
             // A different App ID showing up for a Physical ID we already track means two
             // servos are answering the same bus address -- flag it rather than silently
             // overwriting one servo's identity with the other's.
-            if (xactServos[i].appId != appId) {
+            // While this servo's save is written it may answer with its old or its new App ID.
+            const bool beingSaved = xactSaveState == XACT_SAVE_WRITING && xactSaveServoIndex == i;
+            if (xactServos[i].appId != appId && !beingSaved) {
                 xactServos[i].appIdConflict = true;
             }
             xactServos[i].appId = appId;
@@ -270,27 +360,108 @@ void fbusXactStartSensorDiscovery(void)
     fbusXactClearDiscoveredServos();
 }
 
-// Write a parameter to an XACT servo using physical ID
-bool fbusXactWriteUplinkFramePhyID(uint8_t phyID, uint8_t fieldId, uint16_t appId, uint16_t data)
+// Queue a write to phyID/appId; the servo answers on ackPhyID/ackAppId afterwards
+static void xactQueueWrite(uint8_t phyID, uint16_t appId, uint8_t fieldId, uint16_t data,
+                           uint8_t ackPhyID, uint16_t ackAppId)
 {
-    if (!xactInitialized) {
-        return false;
-    }
-
-    // Check if queue is full
+    // A save fits by construction (XACT_SAVE_MAX_WRITES), and only one is queued at a time
     if (xactQueueCount >= XACT_QUEUE_SIZE) {
-        return false;
+        return;
     }
 
-    // Add to queue
-    xactQueue[xactQueueTail].phyID = phyID;
-    xactQueue[xactQueueTail].fieldId = fieldId;
-    xactQueue[xactQueueTail].appId = appId;
-    xactQueue[xactQueueTail].data = data;
+    xactServoParam_t *item = &xactQueue[xactQueueTail];
+    item->phyID = phyID;
+    item->fieldId = fieldId;
+    item->appId = appId;
+    item->data = data;
+    item->ackPhyID = ackPhyID;
+    item->ackAppId = ackAppId;
 
     xactQueueTail = (xactQueueTail + 1) % XACT_QUEUE_SIZE;
     xactQueueCount++;
+}
 
+// A write to the servo's current address, which it keeps
+static void xactQueueFieldWrite(uint8_t phyID, uint16_t appId, uint8_t fieldId, uint16_t data)
+{
+    xactQueueWrite(phyID, appId, fieldId, data, phyID, appId);
+}
+
+static void xactFillDownlink(fbusMasterDownlink_t *downlink, uint8_t phyID, uint8_t prim,
+                             uint16_t appId, uint8_t fieldId, uint16_t data)
+{
+    downlink->length = FBUS_DOWNLINK_PAYLOAD_SIZE;
+    downlink->phyID = phyID;
+    downlink->prim = prim;
+    downlink->appId = appId;
+    downlink->data[0] = fieldId;
+    downlink->data[1] = data & 0xFF;
+    downlink->data[2] = (data >> 8) & 0xFF;
+    downlink->data[3] = 0;
+
+    xactPhyIDFillCheckBits(&downlink->phyID);
+    downlink->crc = frskyCheckSum((uint8_t *)&downlink->phyID, FBUS_DOWNLINK_PAYLOAD_SIZE);
+}
+
+// The next frame of the save in progress: a write, a poll for its answer, or nothing while the
+// servo settles after the flash save. Starts the read-back when it has settled.
+static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
+{
+    if (xactWriteState == XACT_WRITE_SETTLE) {
+        if (cmpTimeUs(micros(), xactWriteStartUs) < XACT_FLASH_SETTLE_US) {
+            return false;
+        }
+        xactWriteState = XACT_WRITE_SEND;
+        // The servo list was cleared while the save was written: nothing to compare against
+        if (xactSaveServoIndex >= xactServoCount) {
+            xactSaveState = XACT_SAVE_IDLE;
+            return false;
+        }
+        // Read the servo back at the address it has now
+        xactSaveState = XACT_SAVE_VERIFYING;
+        xactServos[xactSaveServoIndex].appId = xactSaveAppId;
+        xactServos[xactSaveServoIndex].appIdConflict = false;
+        xactStartRead(xactSaveServoIndex);
+        return false;
+    }
+
+    if (xactQueueCount == 0) {
+        return false;
+    }
+
+    const xactServoParam_t *item = &xactQueue[xactQueueHead];
+
+    if (xactWriteState == XACT_WRITE_WAIT_ACK) {
+        const bool timedOut = cmpTimeUs(micros(), xactWriteStartUs) > XACT_WRITE_ACK_TIMEOUT_US;
+
+        if (!xactWriteAcked && timedOut && xactWriteAttempts < XACT_WRITE_ATTEMPTS) {
+            // No answer: send the write again
+            xactWriteState = XACT_WRITE_SEND;
+        } else if (xactWriteAcked || timedOut) {
+            // Done with this write, answered or not; the read-back has the last word
+            xactQueueHead = (xactQueueHead + 1) % XACT_QUEUE_SIZE;
+            xactQueueCount--;
+            xactWriteState = XACT_WRITE_SEND;
+
+            if (xactQueueCount == 0) {
+                xactWriteState = XACT_WRITE_SETTLE;
+                xactWriteStartUs = micros();
+                return false;
+            }
+            item = &xactQueue[xactQueueHead];
+            xactWriteAttempts = 0;
+        } else {
+            xactFillDownlink(downlink, item->ackPhyID, FBUS_FRAME_ID_DATA, item->ackAppId, 0, 0);
+            return true;
+        }
+    }
+
+    // XACT_WRITE_SEND
+    xactFillDownlink(downlink, item->phyID, XACT_FRAME_TYPE_WRITE, item->appId, item->fieldId, item->data);
+    xactWriteAcked = false;
+    xactWriteAttempts++;
+    xactWriteStartUs = micros();
+    xactWriteState = XACT_WRITE_WAIT_ACK;
     return true;
 }
 
@@ -330,7 +501,16 @@ bool fbusXactProcessQueue(fbusMasterDownlink_t *downlink)
         if (xactReadState == XACT_READ_STATE_WAIT_POLL) {
             xactReadState = XACT_READ_STATE_READING;
         }
+        if (xactWriteState == XACT_WRITE_WAIT_ACK) {
+            xactWriteState = XACT_WRITE_SEND;
+            xactWriteAttempts = 0;
+        }
         return false;
+    }
+
+    // A save goes first: background reads are paused while it is written
+    if (xactSaveState == XACT_SAVE_WRITING) {
+        return xactProcessWrites(downlink);
     }
 
     // Get servo pointer for both read and poll operations
@@ -394,37 +574,6 @@ bool fbusXactProcessQueue(fbusMasterDownlink_t *downlink)
 
             return true;
         }
-    }
-
-    // Priority 3: Process write queue
-    if (xactQueueCount > 0) {
-        // Get next item from queue
-        xactServoParam_t *param = &xactQueue[xactQueueHead];
-
-        // Prepare downlink frame for XACT servo programming
-        downlink->length = 0x08;  // 8 bytes payload
-        downlink->phyID = param->phyID;
-        downlink->prim = XACT_FRAME_TYPE_WRITE;  // 0x31 for write
-
-        // Pack the frame data
-        downlink->appId = param->appId;          // Use appId field for App ID
-        downlink->data[0] = param->fieldId;      // Field ID in data[0]
-        downlink->data[1] = param->data & 0xFF;  // DATA1 low byte in data[1]
-        downlink->data[2] = (param->data >> 8) & 0xFF; // DATA1 high byte in data[2]
-        downlink->data[3] = 0;                   // Unused
-
-        // Fill physical ID check bits
-        xactPhyIDFillCheckBits(&downlink->phyID);
-
-        // Calculate CRC
-        uint8_t crc = frskyCheckSum((uint8_t *)&downlink->phyID, 0x08);
-        downlink->crc = crc;
-
-        // Remove from queue
-        xactQueueHead = (xactQueueHead + 1) % XACT_QUEUE_SIZE;
-        xactQueueCount--;
-
-        return true;
     }
 
     return false;
@@ -602,8 +751,7 @@ bool fbusXactSetServoParam(uint8_t phyID, uint8_t fieldId, uint16_t appId, uint1
             return false;
     }
 
-    // Only store the value - do NOT queue write command
-    // Writing is triggered explicitly via MSP command calling fbusXactWriteUplinkFramePhyID
+    // Only store the value; writes are queued by fbusXactCompareAndWriteParams()
     return true;
 }
 
@@ -611,6 +759,11 @@ bool fbusXactSetServoParam(uint8_t phyID, uint8_t fieldId, uint16_t appId, uint1
 bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newParams)
 {
     if (!xactInitialized || newParams == NULL) {
+        return false;
+    }
+
+    // One save at a time: the next waits until this one is read back
+    if (fbusXactIsSaving()) {
         return false;
     }
 
@@ -637,144 +790,89 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
         return false;
     }
 
-    // Only start when the whole save fits in the queue. A partly queued save would lose its
-    // flash save at the end, while the cache below already claims the new values.
-    if (XACT_QUEUE_SIZE - xactQueueCount < XACT_SAVE_MAX_WRITES) {
+    // XACT write commands are addressed by App ID, not exclusively by Physical ID -- real
+    // hardware testing confirmed that two servos sharing an App ID BOTH act on a write meant
+    // for just one of them, regardless of their (different) Physical IDs. That includes a
+    // write changing the App ID: every servo sharing it would take the new one, and the
+    // duplicate would never clear. Refuse every write until only one servo has this App ID.
+    if (fbusXactHasDuplicateAppId(phyID)) {
         return false;
     }
 
-    // Get cached parameters
     xactServoParams_t *cachedParams = &xactServoParams[servoIndex];
 
-    // XACT write commands are addressed by App ID, not exclusively by Physical ID -- real
-    // hardware testing confirmed that two servos sharing an App ID BOTH act on a write meant
-    // for just one of them, regardless of their (different) Physical IDs. Refuse to touch
-    // anything until this is resolved, unless this write is itself changing App ID to
-    // something that's actually unique among the servos currently tracked.
-    if (fbusXactHasDuplicateAppId(phyID)) {
-        const bool changingAppId = cachedParams->appIdOffset != newParams->appIdOffset;
-        if (!changingAppId) {
-            return false;
-        }
-
-        const uint16_t prospectiveAppId = FBUS_SERVO_DATA_BASE + newParams->appIdOffset;
-        for (uint8_t i = 0; i < xactServoCount; i++) {
-            if (xactServos[i].phyID != phyID && xactServos[i].appId == prospectiveAppId) {
-                return false;  // still not unique -- refuse
-            }
-        }
-    }
-
-    bool hasChanges = false;
-
-    // Track current phyID and appId - these may be updated if PHYSICAL_ID or APP_ID_BASE change.
-    // Address the writes to the App ID the servo reports in telemetry, the same one the
-    // duplicate check above tested.
-    uint8_t currentPhyID = phyID;
-    uint16_t currentAppId = xactServos[servoIndex].appId;
-
-    // Compare each parameter and queue writes for differences
-    if (cachedParams->physicalId != newParams->physicalId) {
-        // Refuse to rename onto a Physical ID another discovered servo already has -- unlike
-        // the App ID guard above, this only skips this one field rather than the whole write:
-        // Physical ID isn't what write commands are actually addressed by (App ID is), so a
-        // bad rename here doesn't make the other fields' writes unsafe, it would just create a
-        // second Physical ID collision.
-        bool physicalIdTaken = false;
+    // Refuse to rename onto a Physical ID another discovered servo already has: the two would
+    // collide on the bus
+    const bool renaming = cachedParams->physicalId != newParams->physicalId;
+    if (renaming) {
         for (uint8_t i = 0; i < xactServoCount; i++) {
             if (i != (uint8_t)servoIndex && xactServos[i].phyID == newParams->physicalId) {
-                physicalIdTaken = true;
-                break;
+                return false;
             }
-        }
-
-        if (!physicalIdTaken) {
-            fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_PHYSICAL_ID, currentAppId, newParams->physicalId);
-            cachedParams->physicalId = newParams->physicalId;
-            // Update currentPhyID for subsequent writes, and keep the tracking key (which the
-            // discovery list and every fbusXactGetServoParams()/-CompareAndWriteParams() lookup
-            // is keyed by) in sync with the rename -- otherwise this servo keeps appearing
-            // under its old Physical ID until the next full rescan, and further reads/writes
-            // addressed to the new one won't find it.
-            currentPhyID = newParams->physicalId;
-            if (!xactServos[servoIndex].renamed) {
-                xactServos[servoIndex].renamed = true;
-                xactServos[servoIndex].previousPhyID = phyID;
-            }
-            xactServos[servoIndex].phyID = newParams->physicalId;
-            hasChanges = true;
         }
     }
 
-    if (cachedParams->appIdOffset != newParams->appIdOffset) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_APP_ID_BASE, currentAppId, newParams->appIdOffset);
-        cachedParams->appIdOffset = newParams->appIdOffset;
-        // Update currentAppId for subsequent writes (base + offset)
-        currentAppId = FBUS_SERVO_DATA_BASE + newParams->appIdOffset;
-        hasChanges = true;
-
-        // We changed this ourselves, so pre-arm the tracked App ID to match: the next telemetry
-        // frame reporting it is expected, not a sign of a second servo colliding on this bus address.
-        xactServos[servoIndex].appId = currentAppId;
-        xactServos[servoIndex].appIdConflict = false;
-    }
+    // Every field but the servo's own address goes to the address it answers on now, the
+    // same one the duplicate check above tested
+    const uint8_t oldPhyID = phyID;
+    const uint16_t oldAppId = xactServos[servoIndex].appId;
+    bool hasChanges = false;
 
     if (cachedParams->dataRate != newParams->dataRate) {
-        // Data rate is 16-bit, write low byte then high byte
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_DATA_RATE, currentAppId, newParams->dataRate);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_DATA_RATE, newParams->dataRate);
         cachedParams->dataRate = newParams->dataRate;
         hasChanges = true;
     }
 
     if (cachedParams->range != newParams->range) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_RANGE, currentAppId, newParams->range);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_RANGE, newParams->range);
         cachedParams->range = newParams->range;
         hasChanges = true;
     }
 
     if (cachedParams->direction != newParams->direction) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_DIRECTION, currentAppId, newParams->direction);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_DIRECTION, newParams->direction);
         cachedParams->direction = newParams->direction;
         hasChanges = true;
     }
 
     if (cachedParams->pulseType != newParams->pulseType) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_PULSE_TYPE, currentAppId, newParams->pulseType);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_PULSE_TYPE, newParams->pulseType);
         cachedParams->pulseType = newParams->pulseType;
         hasChanges = true;
     }
 
     if (cachedParams->channel != newParams->channel) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_CHANNEL, currentAppId, newParams->channel);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_CHANNEL, newParams->channel);
         cachedParams->channel = newParams->channel;
         hasChanges = true;
     }
 
     if (cachedParams->center != newParams->center) {
         // (uint16_t)(uint8_t) round-trips a negative int8_t through the wire's single data
-        // byte correctly -- fbusXactProcessQueue truncates this to data & 0xFF when framing.
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_CENTER, currentAppId, (uint16_t)(uint8_t)newParams->center);
+        // byte correctly -- only the low byte is sent.
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_CENTER, (uint16_t)(uint8_t)newParams->center);
         cachedParams->center = newParams->center;
         hasChanges = true;
     }
 
     if (cachedParams->holdingStrength != newParams->holdingStrength) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_HOLDING_STRENGTH, currentAppId, newParams->holdingStrength);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_HOLDING_STRENGTH, newParams->holdingStrength);
         cachedParams->holdingStrength = newParams->holdingStrength;
         // FrSky's own tool always re-pins the paired 0x12 field to 10 whenever Holding
         // Strength changes; mirror that exactly rather than exposing 0x12 as its own field.
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_HOLDING_STRENGTH_COMPANION, currentAppId, 10);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_HOLDING_STRENGTH_COMPANION, 10);
         hasChanges = true;
     }
 
     if (cachedParams->operationSmoothing != newParams->operationSmoothing) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_OPERATION_SMOOTHING, currentAppId, newParams->operationSmoothing);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_OPERATION_SMOOTHING, newParams->operationSmoothing);
         cachedParams->operationSmoothing = newParams->operationSmoothing;
         hasChanges = true;
     }
 
     if (cachedParams->deadband != newParams->deadband) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_DEADBAND, currentAppId, newParams->deadband);
+        xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_DEADBAND, newParams->deadband);
         cachedParams->deadband = newParams->deadband;
         hasChanges = true;
     }
@@ -783,27 +881,92 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     // that hasn't reported that it supports them.
     if (cachedParams->hasExtendedParams) {
         if (cachedParams->workingMode != newParams->workingMode) {
-            fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_WORKING_MODE, currentAppId, newParams->workingMode);
+            xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_WORKING_MODE, newParams->workingMode);
             cachedParams->workingMode = newParams->workingMode;
             hasChanges = true;
         }
 
         if (cachedParams->maxAngle != newParams->maxAngle) {
-            fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_MAX_ANGLE, currentAppId, newParams->maxAngle);
+            xactQueueFieldWrite(oldPhyID, oldAppId, XACT_FIELD_MAX_ANGLE, newParams->maxAngle);
             cachedParams->maxAngle = newParams->maxAngle;
             hasChanges = true;
         }
     }
 
-    // If any parameters were changed, commit them to flash using FrSky's own two-step
-    // sequence: prime with 0x15=7, then the actual save command.
-    if (hasChanges) {
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_SAVE_PRIME, currentAppId, 7);
-        fbusXactWriteUplinkFramePhyID(currentPhyID, XACT_FIELD_WRITE_FLASH, currentAppId, 0);
+    // The servo's own address last, so every write above reaches it at the address it answers
+    // on now. App ID first, sent to the old address; the servo then answers with the new one.
+    uint16_t newAppId = oldAppId;
+    if (cachedParams->appIdOffset != newParams->appIdOffset) {
+        newAppId = FBUS_SERVO_DATA_BASE + newParams->appIdOffset;
+        xactQueueWrite(oldPhyID, oldAppId, XACT_FIELD_APP_ID_BASE, newParams->appIdOffset, oldPhyID, newAppId);
+        cachedParams->appIdOffset = newParams->appIdOffset;
+        hasChanges = true;
     }
 
-    // Nothing to change is not an error: the servo already has these values
+    uint8_t newPhyID = oldPhyID;
+    if (renaming) {
+        newPhyID = newParams->physicalId;
+        xactQueueWrite(oldPhyID, newAppId, XACT_FIELD_PHYSICAL_ID, newPhyID, newPhyID, newAppId);
+        cachedParams->physicalId = newPhyID;
+        // Keep the tracking key (which the discovery list and every lookup by Physical ID use)
+        // in step with the rename, so the servo shows under its new ID at once. Telemetry from
+        // the old ID still belongs to it until the next scan, see fbusXactTrackServo().
+        if (!xactServos[servoIndex].renamed) {
+            xactServos[servoIndex].renamed = true;
+            xactServos[servoIndex].previousPhyID = oldPhyID;
+        }
+        xactServos[servoIndex].phyID = newPhyID;
+        hasChanges = true;
+    }
+
+    xactSaveServoIndex = servoIndex;
+    xactSaveParams = *cachedParams;
+    xactSaveAppId = newAppId;
+
+    if (!hasChanges) {
+        // Nothing to change is not an error: the servo already has these values
+        xactSaveState = XACT_SAVE_OK;
+        return true;
+    }
+
+    // Commit to flash using FrSky's own two-step sequence: prime with 0x15=7, then save
+    xactQueueFieldWrite(newPhyID, newAppId, XACT_FIELD_SAVE_PRIME, 7);
+    xactQueueFieldWrite(newPhyID, newAppId, XACT_FIELD_WRITE_FLASH, 0);
+
+    // Pause a background read of any servo; it is picked up again after the read-back
+    if (xactReadState == XACT_READ_STATE_READING || xactReadState == XACT_READ_STATE_WAIT_POLL) {
+        xactServos[xactReadServoIndex].paramsReady = false;
+        xactServos[xactReadServoIndex].paramsReadFailed = false;
+        xactReadState = XACT_READ_STATE_IDLE;
+    }
+
+    xactWriteState = XACT_WRITE_SEND;
+    xactWriteAttempts = 0;
+    xactSaveState = XACT_SAVE_WRITING;
+
     return true;
+}
+
+bool fbusXactIsSaving(void)
+{
+    return xactSaveState == XACT_SAVE_WRITING || xactSaveState == XACT_SAVE_VERIFYING;
+}
+
+xactSaveState_e fbusXactGetSaveState(uint8_t phyID, uint8_t *failedField)
+{
+    if (failedField) {
+        *failedField = 0;
+    }
+
+    if (xactSaveState == XACT_SAVE_IDLE || xactSaveServoIndex >= xactServoCount ||
+        xactServos[xactSaveServoIndex].phyID != phyID) {
+        return XACT_SAVE_IDLE;
+    }
+
+    if (failedField && xactSaveState == XACT_SAVE_FAILED) {
+        *failedField = xactSaveFailedField;
+    }
+    return xactSaveState;
 }
 
 // Check if XACT is currently busy (reading or writing)
@@ -813,19 +976,27 @@ bool fbusXactIsBusy(void)
         return false;
     }
 
-    // XACT is busy if:
-    // 1. Currently reading parameters
-    // 2. Waiting for a read response
-    // 3. Has items in the write queue
+    // XACT is busy while it reads parameters, waits for a read answer, or writes a save
+    // (including the settle time before the read-back)
     return (xactReadState == XACT_READ_STATE_READING ||
             xactReadState == XACT_READ_STATE_WAIT_POLL ||
-            xactQueueCount > 0);
+            xactSaveState == XACT_SAVE_WRITING);
 }
 
 // Notify that a response was received for the current read operation
 void fbusXactNotifyResponse(uint8_t phyID, uint8_t fieldId)
 {
     if (!xactInitialized) {
+        return;
+    }
+
+    // The answer to the write at the head of the queue. A write that changes the servo's
+    // address may be answered at the old or the new one.
+    if (xactSaveState == XACT_SAVE_WRITING && xactWriteState == XACT_WRITE_WAIT_ACK && xactQueueCount > 0) {
+        const xactServoParam_t *item = &xactQueue[xactQueueHead];
+        if (fieldId == item->fieldId && (phyID == item->phyID || phyID == item->ackPhyID)) {
+            xactWriteAcked = true;
+        }
         return;
     }
 

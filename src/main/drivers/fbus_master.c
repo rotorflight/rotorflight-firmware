@@ -86,6 +86,10 @@ static volatile uint8_t readBytes = 0;
 uint8_t buffer[FBUS_MASTER_BUFFER_SIZE] = {0};
 
 static timeUs_t nextTelemetryPollTimeUs = 0;
+// The last downlink slot went to XACT programming. A telemetry poll that is due then gets the
+// next one, so a long servo read or save cannot starve the sensors (and the values forwarded
+// from them) of polls.
+static bool xactHadLastSlot = false;
 static timeUs_t sensorDiscoveryEndTimeUs = 0;
 
 fbusMasterPayloadState_e fbusMasterPayloadState = FBUS_MASTER_TELEMETRY;
@@ -370,14 +374,18 @@ static void fbusMasterPrepareFrame(fbusMasterFrame_t *frame, uint16_t *channels,
             memset(&frame->downlink, 0, sizeof(fbusMasterDownlink_t));
             frame->downlink.length = FBUS_DOWNLINK_PAYLOAD_SIZE;
 
-            // XACT servo programming (read/write) takes priority over telemetry polling and
-            // is not subject to the telemetry rate throttle below, so reads/writes complete quickly.
-            if (fbusXactIsBusy() && fbusXactProcessQueue(&frame->downlink)) {
+            // XACT servo programming (read/write) is not subject to the telemetry rate throttle
+            // below, so reads/writes complete quickly. It alternates with telemetry polls that
+            // are due.
+            const bool telemetryDue = cmpTimeUs(currentTimeUs, nextTelemetryPollTimeUs) >= 0;
+            if (!(xactHadLastSlot && telemetryDue) && fbusXactIsBusy() && fbusXactProcessQueue(&frame->downlink)) {
+                xactHadLastSlot = true;
                 smartportMasterPhyIDFillCheckBits(&frame->downlink.phyID);
                 crc = frskyCheckSum((uint8_t *)&frame->downlink.phyID, FBUS_DOWNLINK_PAYLOAD_SIZE);
                 frame->downlink.crc = crc;
                 break;
             }
+            xactHadLastSlot = false;
 
             // Then the radio's requests for devices on the line, also unthrottled
             if (relayPrepareDownlink(&frame->downlink, currentTimeUs)) {
@@ -615,6 +623,7 @@ void fbusMasterInit(void)
     }
 
     nextTelemetryPollTimeUs = 0;
+    xactHadLastSlot = false;
     fbusMasterStartDiscovery();
 
     // Initialize XACT servo programming module

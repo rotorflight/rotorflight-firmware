@@ -71,9 +71,16 @@ bool fbusSensorIsObservedOnFbus(uint8_t) { return false; }
 int8_t fbusSensorFindFbusPhysicalId(uint16_t) { return -1; }
 uint8_t fbusSensorCountFbusAppId(uint16_t) { return 0; }
 
+// XACT programming that always has a frame to send while busy
+static bool xactBusy;
 void fbusXactInit(void) {}
-bool fbusXactIsBusy(void) { return false; }
-bool fbusXactProcessQueue(fbusMasterDownlink_t *) { return false; }
+bool fbusXactIsBusy(void) { return xactBusy; }
+bool fbusXactProcessQueue(fbusMasterDownlink_t *downlink)
+{
+    downlink->phyID = 0x05;
+    downlink->prim = 0x30;
+    return xactBusy;
+}
 void fbusXactSetServoParam(uint8_t, uint8_t, uint16_t, uint16_t) {}
 void fbusXactNotifyResponse(uint8_t, uint8_t) {}
 
@@ -135,6 +142,7 @@ protected:
         sensorFrames = 0;
         writtenLength = 0;
         echo = false;
+        xactBusy = false;
         fbusMasterInit();
     }
 
@@ -237,4 +245,44 @@ TEST_F(FbusMasterTest, ImmediateEchoIsNotTakenAsSensorData)
     EXPECT_EQ(1, sensorFrames);
     EXPECT_EQ(0x0C, sensorPhysicalId);
     EXPECT_EQ(0x12345678u, sensorData);
+}
+
+TEST_F(FbusMasterTest, TelemetryIsPolledWhileXactIsBusy)
+{
+    // a long servo read keeps XACT busy for every frame
+    xactBusy = true;
+    int xactFrames = 0;
+    int polls = 0;
+
+    // 200 ms at the 500 Hz frame rate, telemetry due every 5 ms
+    for (int i = 0; i < 100; i++) {
+        testTimeUs += 2000;
+        fbusMasterUpdate(testTimeUs);
+        const uint8_t prim = sent()->downlink.prim;
+        if (prim == 0x30) {
+            xactFrames++;
+        } else if (prim == 0x10) {
+            polls++;
+        }
+    }
+
+    // a due poll gets the slot after an XACT frame; XACT keeps the rest
+    EXPECT_GE(polls, 30);
+    EXPECT_GE(xactFrames, 60);
+    EXPECT_EQ(100, polls + xactFrames);
+}
+
+TEST_F(FbusMasterTest, XactHasEverySlotWhileNoPollIsDue)
+{
+    // the first poll goes out at once
+    fbusMasterUpdate(testTimeUs);
+    EXPECT_EQ(0x10, sent()->downlink.prim);
+
+    // within the telemetry period every frame is XACT's
+    xactBusy = true;
+    for (int i = 0; i < 4; i++) {
+        testTimeUs += 1000;
+        fbusMasterUpdate(testTimeUs);
+        EXPECT_EQ(0x30, sent()->downlink.prim);
+    }
 }
