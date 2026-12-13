@@ -74,6 +74,8 @@ static uint16_t xactSaveAppId = 0;             // the App ID the servo has after
 static uint16_t xactSaveOldAppId = 0;          // the App ID it had before
 static uint8_t xactSaveOldPhyID = 0;           // the Physical ID it had before
 static bool xactSaveRenames = false;           // the save changes the Physical ID
+static bool xactSaveAppIdSent = false;         // the App ID write has gone out
+static bool xactSaveRenameSent = false;        // the Physical ID write has gone out
 
 // XACT servo tracking (separate from general sensor discovery)
 static xactServo_t xactServos[XACT_MAX_SERVOS];
@@ -422,8 +424,8 @@ static bool xactSaveAppIdTaken(void)
     return false;
 }
 
-// Drops the rest of the save. The servo keeps its address, and is read again so the cached
-// values are what it has.
+// Drops the rest of the save. The servo is read again, at the address the writes sent so far
+// have given it, so the cached values are what it has.
 static void xactAbortSave(void)
 {
     xactQueueHead = 0;
@@ -433,8 +435,14 @@ static void xactAbortSave(void)
     xactSaveState = XACT_SAVE_FAILED;
     xactSaveFailedField = XACT_FIELD_APP_ID_BASE;
     if (xactSaveServoIndex < xactServoCount) {
-        if (xactSaveRenames) {
-            xactServos[xactSaveServoIndex].phyID = xactSaveOldPhyID;
+        xactServo_t *servo = &xactServos[xactSaveServoIndex];
+        if (xactSaveRenames && !xactSaveRenameSent) {
+            servo->phyID = xactSaveOldPhyID;
+        }
+        if (xactSaveAppIdSent) {
+            // It took the App ID the other servo has: they share it now, which the duplicate
+            // App ID check reports and every later save refuses
+            servo->appId = xactSaveAppId;
         }
         xactStartRead(xactSaveServoIndex);
     }
@@ -501,6 +509,11 @@ static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
     }
 
     // XACT_WRITE_SEND
+    if (item->fieldId == XACT_FIELD_APP_ID_BASE) {
+        xactSaveAppIdSent = true;
+    } else if (item->fieldId == XACT_FIELD_PHYSICAL_ID) {
+        xactSaveRenameSent = true;
+    }
     xactFillDownlink(downlink, item->phyID, XACT_FRAME_TYPE_WRITE, item->appId, item->fieldId, item->data);
     xactWriteAcked = false;
     xactWriteAttempts++;
@@ -989,6 +1002,8 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     xactSaveOldAppId = oldAppId;
     xactSaveOldPhyID = oldPhyID;
     xactSaveRenames = renaming;
+    xactSaveAppIdSent = false;
+    xactSaveRenameSent = false;
 
     if (!hasChanges) {
         // Nothing to change is not an error: the servo already has these values

@@ -563,6 +563,39 @@ TEST_F(FbusXactTest, ServoWithTheNewAppIdFoundDuringTheSaveStopsIt)
     EXPECT_EQ(0, paramsOf(5).appIdOffset);
 }
 
+TEST_F(FbusXactTest, ServoFoundAfterTheAppIdWriteIsReadAtTheNewAppId)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    xactServoParams_t params = paramsOf(5);
+    params.appIdOffset = 1;
+    params.physicalId = 7;
+    ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+
+    // the App ID write goes out and is answered, then the second servo shows up
+    sent.clear();
+    while (first.writes[XACT_FIELD_APP_ID_BASE] == 0 && sent.size() < 100) {
+        step();
+    }
+    step();
+    ASSERT_EQ(1, first.writes[XACT_FIELD_APP_ID_BASE]);
+    fbusXactTrackServo(6, second.appId(), testTimeUs);
+    run();
+
+    // stopped before the rename; read back at Physical ID 5 with the App ID it took
+    EXPECT_EQ(0, first.writes[XACT_FIELD_PHYSICAL_ID]);
+    EXPECT_EQ(0, first.writes[XACT_FIELD_WRITE_FLASH]);
+    EXPECT_EQ(5, first.phy());
+    uint8_t field = 0;
+    EXPECT_EQ(XACT_SAVE_FAILED, fbusXactGetSaveState(5, &field));
+    EXPECT_EQ(XACT_FIELD_APP_ID_BASE, field);
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(1, paramsOf(5).appIdOffset);
+    EXPECT_TRUE(fbusXactHasDuplicateAppId(5));
+}
+
 TEST_F(FbusXactTest, ReadRequestsForAnotherServoDoNotHoldTheReadBack)
 {
     addServo(5, 0);
