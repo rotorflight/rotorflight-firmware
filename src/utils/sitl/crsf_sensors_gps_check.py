@@ -11,6 +11,8 @@ feeds CRSF GPS frames (0x02) into that port at 10 Hz, then over MSP
      fix, with 9 satellites a fix, and the position, altitude, speed and course
   3. stops the feed and checks the fix is dropped after crsf_sensors_timeout_ms, then
      resumes it and checks the fix comes back
+  4. sends `gpspassthrough` on the CLI: with no GPS UART it must print an error, and the
+     CLI must still answer afterwards
 
 With `--provider` other than CRSF, step 2 expects the GPS to stay empty instead.
 Exit status 0 when every step passes.
@@ -122,6 +124,21 @@ def wait_for(what, probe, ok, timeout):
     raise smoke.Failure("%s not seen within %.0f s (last: %s)" % (what, timeout, last))
 
 
+def check_passthrough_refused(sitl, sock, provider):
+    """No GPS UART is configured: `gpspassthrough` must refuse, not crash or hang."""
+    try:
+        out = smoke.cli(sock, ["gpspassthrough", "get gps_provider"])
+    except OSError as e:
+        out = "CLI connection failed: %s" % e
+    if sitl.wait(1) is not None:
+        raise smoke.Failure("SITL exited (%s) on gpspassthrough\n%s" % (sitl.proc.returncode, out))
+    if "###ERROR IN gpspassthrough: GPS passthrough needs a GPS UART###" not in out:
+        raise smoke.Failure("no gpspassthrough error line\n%s" % out)
+    if not re.search(r"(?<!set )gps_provider = %s" % provider, out):
+        raise smoke.Failure("CLI did not answer after gpspassthrough\n%s" % out)
+    smoke.log("gpspassthrough refused without a GPS UART, CLI still answers")
+
+
 def check(elf, provider):
     rundir = tempfile.mkdtemp(prefix="sitl-crsf-gps-")
     s = sock = feed_sock = feed = None
@@ -186,6 +203,7 @@ def check(elf, provider):
             smoke.log("MSP_RAW_GPS with gps_provider = %s: %s" % (provider, gps))
             if gps["fix"] or gps["sats"] or gps["lat"] or gps["lon"] or gps["sensor"]:
                 raise smoke.Failure("the GPS took the CRSF frames with gps_provider = %s" % provider)
+        check_passthrough_refused(s, sock, provider)
         smoke.log("PASS crsf sensors gps (gps_provider = %s)" % provider)
         return True
     except smoke.Failure as e:
