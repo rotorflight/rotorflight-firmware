@@ -3975,28 +3975,31 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             mixerConfigMutable()->collective_tilt_correction_neg = sbufReadS8(src);
         }
         // API 12.11: optional SBUS and F.Bus output channel counts, used from
-        // the next frame. An invalid count is refused before either is set.
+        // the next frame. A count of 0 (what MSP_MIXER_CONFIG reports for an
+        // output that is not built) or one the output does not offer keeps
+        // the current setting, so the mixer fields before are never refused.
         if (sbufBytesRemaining(src) >= 2) {
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-            const uint8_t sbusSetting = busOutChannelSetting(sbufReadU8(src));
-            const uint8_t fbusSetting = busOutChannelSetting(sbufReadU8(src));
-            if (sbusSetting > BUS_OUT_CHANNELS_16 || fbusSetting >= BUS_OUT_CHANNELS_COUNT) {
-                return MSP_RESULT_ERROR;
-            }
+            const uint8_t sbusCount = sbufReadU8(src);
+            const uint8_t fbusCount = sbufReadU8(src);
 #ifdef USE_SBUS_OUTPUT
-            sbusOutConfigMutable()->channels = sbusSetting;
+            const uint8_t sbusSetting = busOutChannelSetting(sbusCount);
+            if (sbusSetting <= BUS_OUT_CHANNELS_16) {
+                sbusOutConfigMutable()->channels = sbusSetting;
+            }
+#else
+            UNUSED(sbusCount);
 #endif
 #ifdef USE_FBUS_MASTER
-            fbusMasterConfigMutable()->channels = fbusSetting;
+            const uint8_t fbusSetting = busOutChannelSetting(fbusCount);
+            if (fbusSetting < BUS_OUT_CHANNELS_COUNT) {
+                fbusMasterConfigMutable()->channels = fbusSetting;
+            }
+#else
+            UNUSED(fbusCount);
 #endif
 #ifdef USE_SERVOS
             // So the servo lists read back next already hold the new count
             servoUpdateCount();
-#endif
-#else
-            // Not built: the counts are read and ignored
-            sbufReadU8(src);
-            sbufReadU8(src);
 #endif
         }
         mixerInitConfig();

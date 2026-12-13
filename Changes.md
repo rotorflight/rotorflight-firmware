@@ -7,7 +7,7 @@ the APIs or flight performance.
 
 ## Features
 
-- PWM and bus servos unified: servo N drives PWM output N (where the board has a pin) and channel N of the SBUS / F.Bus outputs, through the same servo processing (center, scale, limits, reverse, speed, geometry correction, override). Up to 24 servos. The bus channel count is set with `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 16, 24; F.Bus now also sends 8- and 24-channel frames). With 16 channels, servos 17-18 are the two digital channels. `MIXER_RULE_COUNT` raised from 32 to 48
+- PWM and bus servos unified: servo N drives PWM output N (where the board has a pin) and channel N of the SBUS / F.Bus outputs, through the same servo processing (center, scale, limits, reverse, speed, geometry correction, override). Up to 24 servos. The bus channel count is set with `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 12, 16, 24; F.Bus now also sends 8- and 24-channel frames, 12 sends the 16-channel frame with CH13-16 at center). With 16 channels, servos 17-18 are the two digital channels. `MIXER_RULE_COUNT` raised from 32 to 48
 - FBUS and F.Port2 speed detected: `serialrx_provider` `FBUS` and `FPORT2` both find the receiver's speed (460800 or 115200) and keep it once good frames arrive
 - FBUS/S.Port sensor readings over MSP: new read-only `MSP2_GET_FBUS_SENSORS_STATUS` (0x5F15) returns the latest decoded GPS, current (FAS), cells (FLVSS), ESC/RPM sensor and XACT servo values; each block starts with a flags byte, 0 meaning nothing fresh in the last second
 - F.Bus master speed selectable in the CLI: `fbus_master_baud_fast` (default `ON`, 460800); `OFF` runs at 115200 with the frame rate capped at 150 Hz (`PG_DRIVER_FBUS_MASTER_CONFIG` version bumped)
@@ -78,8 +78,8 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP_MIXER_CONFIG / MSP_SET_MIXER_CONFIG
 
 - appended: `U8 sbus_out_channels`, `U8 fbus_master_channels` (8, 12, 16, 24; 0 when not built), `U8` servos
-  the bus outputs send, `U8` PWM servo count. The SET variant optionally takes the two channel counts; an
-  invalid count is refused
+  the bus outputs send, `U8` PWM servo count. The SET variant optionally takes the two channel counts; 0 or a
+  count the output does not offer keeps the current setting
 
 ### MSP_BUS_SERVO_CONFIG / MSP_SET_BUS_SERVO_CONFIG / MSP_GET_BUS_SERVO_CONFIG
 
@@ -160,7 +160,7 @@ differs from the last read. No XACT traffic is sent while armed.
 ## CLI Changes
 
 - removed `bus_servo_source_type`; RC passthrough on a bus channel is a mixer rule
-- added `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 16, 24)
+- added `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 12, 16, 24)
 - `servo`, `servo status` and `servo override` list servos 1-N without a PWM/bus split; `resource SERVO` covers 1-8
 - added `srxl2esc_motor2_channel`: SRXL2 channel carrying motor 2 for dual-motor Smart ESCs, 0 = off, 2..32 (#537)
 - added `airborne_mode`, `airborne_gyro_threshold`, `airborne_acc_threshold` (#480)
