@@ -148,9 +148,11 @@ except the firmware version is unanswered, and the next request retries the read
 Returns: U8 ready, U8 conflict, U8 duplicateAppId, U8 physicalId, U8 appIdOffset, U8 firmwareVersion,
 U16 dataRate, U8 range, U8 direction, U8 pulseType, U8 channel, S8 center, U8 holdingStrength,
 U8 operationSmoothing, U8 deadband, U8 hasExtendedParams, U8 workingMode, U16 maxAngle.
-Appended: `U8 saveState` of the last save to the servo (0 none since the scan, 1 writing, 2 verifying, 3 ok,
-4 failed) and `U8 failedField`, the first field that read back different (0xFF when the servo did not answer;
-only with 4) (#623).
+Appended: `U8 saveState` and `U8 failedField` of the last save (#623). Only the most recent save on the bus is
+kept: it is reported for the servo it was for, and every other servo reads 0, also one saved before it.
+`saveState`: 0 none, 1 writing, 2 verifying, 3 ok, 4 failed. `failedField` (only with 4): the first field that
+read back different, 0xFF when the servo did not answer, or the App ID field (0x01) when a servo with the new
+App ID was found during the save, which then stops before the address writes.
 
 ### MSP_SET_XACT_PARAMS
 

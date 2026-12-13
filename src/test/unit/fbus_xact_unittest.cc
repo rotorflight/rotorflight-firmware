@@ -525,6 +525,44 @@ TEST_F(FbusXactTest, MovingOntoAnotherServosAppIdIsRefused)
     EXPECT_EQ(6, second.phy());
 }
 
+TEST_F(FbusXactTest, ServoWithTheNewAppIdFoundDuringTheSaveStopsIt)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    xactServoParams_t params = paramsOf(5);
+    params.range = 1;
+    params.appIdOffset = 1;
+    params.physicalId = 7;
+    ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+
+    // the second servo shows up after the save was accepted, before the address writes
+    sent.clear();
+    step();
+    fbusXactTrackServo(6, second.appId(), testTimeUs);
+    run();
+
+    for (const auto &frame : sent) {
+        if (frame.prim == XACT_FRAME_TYPE_WRITE) {
+            EXPECT_NE(FBUS_SERVO_DATA_BASE + 1, frame.appId);
+        }
+    }
+    EXPECT_EQ(0, first.writes[XACT_FIELD_APP_ID_BASE]);
+    EXPECT_EQ(0, first.writes[XACT_FIELD_PHYSICAL_ID]);
+    EXPECT_EQ(0, first.writes[XACT_FIELD_WRITE_FLASH]);
+    EXPECT_EQ(0, second.writes[XACT_FIELD_PHYSICAL_ID]);
+    EXPECT_EQ(5, first.phy());
+    EXPECT_FALSE(fbusXactIsSaving());
+
+    // reported as failed on the App ID, under the Physical ID the servo kept
+    uint8_t field = 0;
+    EXPECT_EQ(XACT_SAVE_FAILED, fbusXactGetSaveState(5, &field));
+    EXPECT_EQ(XACT_FIELD_APP_ID_BASE, field);
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(0, paramsOf(5).appIdOffset);
+}
+
 TEST_F(FbusXactTest, ReadRequestsForAnotherServoDoNotHoldTheReadBack)
 {
     addServo(5, 0);

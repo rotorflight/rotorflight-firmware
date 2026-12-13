@@ -223,7 +223,9 @@ static void fbusSetBaudRate(uint32_t baudRate)
 
 static bool inUplinkEchoWindow(timeUs_t currentTimeUs)
 {
-    return uplinkWrittenUs && cmpTimeUs(currentTimeUs, uplinkWrittenUs) <= uplinkEchoWindowUs;
+    // Unsigned elapsed time: cmpTimeUs() turns negative after ~35 minutes without an uplink,
+    // which would hold the window open for good
+    return uplinkWrittenUs && (timeUs_t)(currentTimeUs - uplinkWrittenUs) <= (timeUs_t)uplinkEchoWindowUs;
 }
 static bool fbusBaudLocked;
 static uint8_t fbusBaudGoodFrames;

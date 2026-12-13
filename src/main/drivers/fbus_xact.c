@@ -72,6 +72,8 @@ static uint8_t xactSaveFailedField = 0;
 static xactServoParams_t xactSaveParams;       // the values saved, to compare the read-back with
 static uint16_t xactSaveAppId = 0;             // the App ID the servo has after the save
 static uint16_t xactSaveOldAppId = 0;          // the App ID it had before
+static uint8_t xactSaveOldPhyID = 0;           // the Physical ID it had before
+static bool xactSaveRenames = false;           // the save changes the Physical ID
 
 // XACT servo tracking (separate from general sensor discovery)
 static xactServo_t xactServos[XACT_MAX_SERVOS];
@@ -406,6 +408,38 @@ static void xactFillDownlink(fbusMasterDownlink_t *downlink, uint8_t phyID, uint
     downlink->crc = frskyCheckSum((uint8_t *)&downlink->phyID, FBUS_DOWNLINK_PAYLOAD_SIZE);
 }
 
+// Another discovered servo has the App ID the save moves the servo to
+static bool xactSaveAppIdTaken(void)
+{
+    if (xactSaveAppId == xactSaveOldAppId) {
+        return false;
+    }
+    for (uint8_t i = 0; i < xactServoCount; i++) {
+        if (i != xactSaveServoIndex && xactServos[i].appId == xactSaveAppId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Drops the rest of the save. The servo keeps its address, and is read again so the cached
+// values are what it has.
+static void xactAbortSave(void)
+{
+    xactQueueHead = 0;
+    xactQueueTail = 0;
+    xactQueueCount = 0;
+    xactWriteState = XACT_WRITE_SEND;
+    xactSaveState = XACT_SAVE_FAILED;
+    xactSaveFailedField = XACT_FIELD_APP_ID_BASE;
+    if (xactSaveServoIndex < xactServoCount) {
+        if (xactSaveRenames) {
+            xactServos[xactSaveServoIndex].phyID = xactSaveOldPhyID;
+        }
+        xactStartRead(xactSaveServoIndex);
+    }
+}
+
 // The next frame of the save in progress: a write, a poll for its answer, or nothing while the
 // servo settles after the flash save. Starts the read-back when it has settled.
 static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
@@ -457,6 +491,13 @@ static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
             xactFillDownlink(downlink, item->ackPhyID, FBUS_FRAME_ID_DATA, item->ackAppId, 0, 0);
             return true;
         }
+    }
+
+    // A servo found during the save that already has the new App ID would act on the writes
+    // sent to it: stop before either reaches the bus
+    if (xactSaveAppIdTaken() && (item->appId == xactSaveAppId || item->ackAppId == xactSaveAppId)) {
+        xactAbortSave();
+        return false;
     }
 
     // XACT_WRITE_SEND
@@ -946,6 +987,8 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     xactSaveParams = *cachedParams;
     xactSaveAppId = newAppId;
     xactSaveOldAppId = oldAppId;
+    xactSaveOldPhyID = oldPhyID;
+    xactSaveRenames = renaming;
 
     if (!hasChanges) {
         // Nothing to change is not an error: the servo already has these values

@@ -368,3 +368,21 @@ TEST(FbusRxTest, EchoOfOurReplyIsNotAPoll)
     reply();
     EXPECT_EQ(10u, written.size());
 }
+
+TEST(FbusRxTest, PollLongAfterTheLastReplyIsAnswered)
+{
+    start(false);
+
+    idle(5000);
+    feed(control16(), 22);
+    feed(downlink(FBUS_FC_COMMON_PHYSICAL_ID, FRAME_ID_NULL), 22);
+    reply();
+    ASSERT_EQ(10u, written.size());
+
+    // More than 2^31 us (~36 minutes) without a reply: no echo window left
+    written.clear();
+    idle(0x80000000u + 5000);
+    feed(downlink(FBUS_FC_COMMON_PHYSICAL_ID, FRAME_ID_NULL), 22);
+    reply();
+    EXPECT_EQ(10u, written.size());
+}
