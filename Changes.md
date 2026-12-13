@@ -106,6 +106,8 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_FBUS_MASTER_CONFIG / MSP2_SET_FBUS_MASTER_CONFIG
 
 - new commands (0x5F09, 0x5F0A) to get/set forwarded sensors; applied without reboot (#482)
+- payload version 2 appends `U8 pinSwap, U8 inverted` (the `fbus_master_pinswap` / `fbus_master_inverted`
+  settings). The set reads them only when sent; they apply when the port opens, after a reboot
 
 ### MSP2_GET_TUNE_ADVISOR / MSP2_CLEAR_TUNE_ADVISOR
 

@@ -1518,10 +1518,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
 #ifdef USE_FBUS_MASTER
     case MSP2_GET_FBUS_MASTER_CONFIG: {
-        sbufWriteU8(dst, 1); // payload version -- only the forwarding slots so far
+        sbufWriteU8(dst, 2); // payload version: 1 forwarding slots, 2 + port wiring
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             sbufWriteU8(dst, fbusMasterConfig()->forwardedSensors[i]);
         }
+        sbufWriteU8(dst, fbusMasterConfig()->pinSwap);
+        sbufWriteU8(dst, fbusMasterConfig()->inverted);
         break;
     }
 #endif
@@ -4561,6 +4563,12 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         // Forwarding buffers are only loaded from config at boot -- reload
         // them now so the change is live immediately, without a reboot.
         fbusSensorInitForwarding();
+        // Port wiring (payload version 2), optional. Applied when the port
+        // is opened, so after a reboot.
+        if (sbufBytesRemaining(src) >= 2) {
+            fbusMasterConfigMutable()->pinSwap = sbufReadU8(src) ? 1 : 0;
+            fbusMasterConfigMutable()->inverted = sbufReadU8(src) ? 1 : 0;
+        }
         break;
 #endif
 
