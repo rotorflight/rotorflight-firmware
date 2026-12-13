@@ -340,6 +340,14 @@ rx_ibus_unittest_SRC := \
 		$(USER_DIR)/rx/ibus.c
 
 
+rx_fbus_unittest_SRC := \
+		$(USER_DIR)/rx/fbus.c \
+		$(USER_DIR)/rx/frsky_crc.c
+
+rx_fbus_unittest_DEFINES := \
+		USE_SERIALRX_FBUS=
+
+
 rx_rx_unittest_SRC := \
 		$(USER_DIR)/rx/rx.c \
 		$(USER_DIR)/fc/rc_modes.c \
