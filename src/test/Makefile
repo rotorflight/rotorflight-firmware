@@ -614,7 +614,8 @@ servos_unittest_SRC := \
 
 servos_unittest_DEFINES := \
         USE_SERVOS= \
-        USE_SERVO_GEOMETRY_CORRECTION=
+        USE_SERVO_GEOMETRY_CORRECTION= \
+        USE_SBUS_OUTPUT=
 
 fbus_xact_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_xact.c \

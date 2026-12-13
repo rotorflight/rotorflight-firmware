@@ -130,6 +130,8 @@ uint8_t getServoCount(void) { return 0; }
 uint16_t getServoOutput(uint8_t) { return 0; }
 int16_t getServoOverride(uint8_t) { return 0; }
 bool hasServoOverride(uint8_t) { return false; }
+bool isBusServo(uint8_t) { return false; }
+bool hasServoPwmOutput(uint8_t) { return false; }
 int16_t setServoOverride(uint8_t, int16_t) { return 0; }
 float mixerGetOutput(uint8_t) { return 0; }
 int16_t mixerGetOverride(uint8_t) { return 0; }

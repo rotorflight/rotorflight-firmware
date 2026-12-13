@@ -36,8 +36,6 @@ extern "C" {
 // the storage PG_REGISTER would define (its designated initializer is not C++)
 fbusMasterConfig_t fbusMasterConfig_System;
 fbusMasterConfig_t fbusMasterConfig_Copy;
-busServoConfig_t busServoConfig_System;
-busServoConfig_t busServoConfig_Copy;
 
 uint8_t atomic_BASEPRI;
 uint32_t armingFlags;
@@ -45,13 +43,16 @@ uint32_t armingFlags;
 static timeUs_t testTimeUs = 1000;
 timeUs_t micros(void) { return testTimeUs; }
 
-// Bus channel values the mixer would give, in us
+// Finished servo outputs (flight/servos.c), in us
 static float channelUs[BUS_SERVO_CHANNELS];
 
-void sbusOutBeginFrame(sbusOutSpeedState_t *, timeUs_t, float, uint8_t) {}
-float sbusOutGetRX(uint8_t channel) { return channelUs[channel]; }
-float sbusOutGetValueMixer(uint8_t channel, sbusOutSpeedState_t *) { return channelUs[channel]; }
-void setBusServoOutput(uint8_t, float) {}
+float sbusOutGetServoValue(uint8_t channel) { return channelUs[channel]; }
+
+uint8_t busOutChannelCount(uint8_t setting)
+{
+    static const uint8_t counts[BUS_OUT_CHANNELS_COUNT] = { 8, 12, 16, 24 };
+    return counts[setting];
+}
 
 // Sensor data the master passes on
 static int sensorFrames;
@@ -135,8 +136,8 @@ protected:
         fbusMasterConfigMutable()->telemetryRate = 200;
         fbusMasterConfigMutable()->sensorDiscoveryTimeMs = 5000;
         fbusMasterConfigMutable()->baudFast = 1;
+        fbusMasterConfigMutable()->channels = BUS_OUT_CHANNELS_16;
         for (int ch = 0; ch < BUS_SERVO_CHANNELS; ch++) {
-            busServoConfigMutable()->sourceType[ch] = BUS_SERVO_SOURCE_MIXER;
             channelUs[ch] = 1500;
         }
         sensorFrames = 0;
@@ -173,39 +174,106 @@ protected:
     }
 };
 
-TEST(FbusMasterChannelTest, AnalogChannelsUseTheSbusRange)
+TEST(FbusMasterChannelTest, AnalogChannelsUseTheBusScale)
 {
-    EXPECT_EQ(192, fbusMasterConvertChannel(0, 1000));
-    EXPECT_EQ(992, fbusMasterConvertChannel(0, 1500));
-    EXPECT_EQ(1792, fbusMasterConvertChannel(15, 2000));
-    // limited to the range, not wrapped
-    EXPECT_EQ(FBUS_MIN, fbusMasterConvertChannel(0, 500));
-    EXPECT_EQ(FBUS_MAX, fbusMasterConvertChannel(0, 2500));
+    EXPECT_EQ(192, fbusMasterConvertChannel(1000, false));
+    EXPECT_EQ(992, fbusMasterConvertChannel(1500, false));
+    EXPECT_EQ(1792, fbusMasterConvertChannel(2000, false));
+    // the whole 11-bit field is 880-2159us, limited there, not wrapped
+    EXPECT_EQ(0, fbusMasterConvertChannel(880, false));
+    EXPECT_EQ(2046, fbusMasterConvertChannel(2159, false));
+    EXPECT_EQ(0, fbusMasterConvertChannel(500, false));
+    EXPECT_EQ(2047, fbusMasterConvertChannel(2500, false));
 }
 
 TEST(FbusMasterChannelTest, DigitalChannelsAreOnFrom1500)
 {
-    EXPECT_EQ(0, fbusMasterConvertChannel(FBUS_MASTER_CHANNELS, 1000));
-    EXPECT_EQ(0, fbusMasterConvertChannel(FBUS_MASTER_CHANNELS, 1499));
-    EXPECT_EQ(1, fbusMasterConvertChannel(FBUS_MASTER_CHANNELS, 1500));
-    EXPECT_EQ(1, fbusMasterConvertChannel(FBUS_MASTER_CHANNELS + 1, 2000));
+    EXPECT_EQ(0, fbusMasterConvertChannel(1000, true));
+    EXPECT_EQ(0, fbusMasterConvertChannel(1499, true));
+    EXPECT_EQ(1, fbusMasterConvertChannel(1500, true));
+    EXPECT_EQ(1, fbusMasterConvertChannel(2000, true));
 }
 
 TEST_F(FbusMasterTest, DigitalChannelsSetTheFlags)
 {
-    channelUs[FBUS_MASTER_CHANNELS] = 1000;
-    channelUs[FBUS_MASTER_CHANNELS + 1] = 1000;
+    channelUs[16] = 1000;
+    channelUs[17] = 1000;
     fbusMasterUpdate(testTimeUs);
     EXPECT_EQ(0, sent()->c16.channels.flags & (BIT(0) | BIT(1)));
 
-    channelUs[FBUS_MASTER_CHANNELS] = 2000;
+    channelUs[16] = 2000;
     fbusMasterUpdate(testTimeUs);
     EXPECT_EQ(BIT(0), sent()->c16.channels.flags & (BIT(0) | BIT(1)));
 
-    channelUs[FBUS_MASTER_CHANNELS] = 1000;
-    channelUs[FBUS_MASTER_CHANNELS + 1] = 2000;
+    channelUs[16] = 1000;
+    channelUs[17] = 2000;
     fbusMasterUpdate(testTimeUs);
     EXPECT_EQ(BIT(1), sent()->c16.channels.flags & (BIT(0) | BIT(1)));
+}
+
+TEST_F(FbusMasterTest, TwelveChannelsSendTheRestAtCenter)
+{
+    fbusMasterConfigMutable()->channels = BUS_OUT_CHANNELS_12;
+    channelUs[11] = 2000;
+    channelUs[12] = 2000;
+    channelUs[16] = 2000;
+    fbusMasterUpdate(testTimeUs);
+    EXPECT_EQ(1792, sent()->c16.channels.chan11);
+    EXPECT_EQ(992, sent()->c16.channels.chan12);
+    // the digital channels are only used with all 16
+    EXPECT_EQ(0, sent()->c16.channels.flags & (BIT(0) | BIT(1)));
+}
+
+TEST_F(FbusMasterTest, EightChannelFrame)
+{
+    fbusMasterConfigMutable()->channels = BUS_OUT_CHANNELS_8;
+    channelUs[0] = 1000;
+    channelUs[7] = 2000;
+    fbusMasterUpdate(testTimeUs);
+
+    ASSERT_EQ(sizeof(fbusMasterControl8_t) + sizeof(fbusMasterDownlink_t), writtenLength);
+    const fbusMasterControl8_t *control = (const fbusMasterControl8_t *)written;
+    EXPECT_EQ(FBUS_CONTROL8_LENGTH, control->length);
+    EXPECT_EQ(FBUS_CONTROL_TYPE, control->type);
+    EXPECT_EQ(192, control->channels.chan0);
+    EXPECT_EQ(1792, control->channels.chan7);
+    EXPECT_EQ(frskyCheckSum((uint8_t *)&control->type, sizeof(*control) - 2), control->crc);
+
+    // the downlink slot follows the shorter control frame
+    const fbusMasterDownlink_t *downlink = (const fbusMasterDownlink_t *)(written + sizeof(*control));
+    EXPECT_EQ(FBUS_DOWNLINK_PAYLOAD_SIZE, downlink->length);
+}
+
+TEST_F(FbusMasterTest, TwentyFourChannelFrame)
+{
+    fbusMasterConfigMutable()->channels = BUS_OUT_CHANNELS_24;
+    channelUs[16] = 1000;
+    channelUs[23] = 2000;
+    fbusMasterUpdate(testTimeUs);
+
+    ASSERT_EQ(sizeof(fbusMasterControl24_t) + sizeof(fbusMasterDownlink_t), writtenLength);
+    const fbusMasterControl24_t *control = (const fbusMasterControl24_t *)written;
+    EXPECT_EQ(FBUS_CONTROL24_LENGTH, control->length);
+    EXPECT_EQ(FBUS_CONTROL_TYPE, control->type);
+    EXPECT_EQ(992, control->channels.chan0);
+    // CH17-24 are analog in this frame
+    EXPECT_EQ(192, control->channels.chan16);
+    EXPECT_EQ(1792, control->channels.chan23);
+    EXPECT_EQ(frskyCheckSum((uint8_t *)&control->type, sizeof(*control) - 2), control->crc);
+}
+
+TEST_F(FbusMasterTest, EchoOfEachFrameSizeIsSkipped)
+{
+    const uint8_t settings[] = { BUS_OUT_CHANNELS_8, BUS_OUT_CHANNELS_16, BUS_OUT_CHANNELS_24 };
+    for (uint8_t setting : settings) {
+        fbusMasterConfigMutable()->channels = setting;
+        sensorFrames = 0;
+        echo = true;
+        fbusMasterUpdate(testTimeUs);
+        echo = false;
+        receiveSensorFrame(0x0C, 0x6800, 0x12345678);
+        EXPECT_EQ(1, sensorFrames) << "setting " << (int)setting;
+    }
 }
 
 TEST_F(FbusMasterTest, AnalogChannelsAreSent)

@@ -7,6 +7,7 @@ the APIs or flight performance.
 
 ## Features
 
+- PWM and bus servos unified: servo N drives PWM output N (where the board has a pin) and channel N of the SBUS / F.Bus outputs, through the same servo processing (center, scale, limits, reverse, speed, geometry correction, override). Up to 24 servos. The bus channel count is set with `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 16, 24; F.Bus now also sends 8- and 24-channel frames). With 16 channels, servos 17-18 are the two digital channels. `MIXER_RULE_COUNT` raised from 32 to 48
 - FBUS and F.Port2 speed detected: `serialrx_provider` `FBUS` and `FPORT2` both find the receiver's speed (460800 or 115200) and keep it once good frames arrive
 - FBUS/S.Port sensor readings over MSP: new read-only `MSP2_GET_FBUS_SENSORS_STATUS` (0x5F15) returns the latest decoded GPS, current (FAS), cells (FLVSS), ESC/RPM sensor and XACT servo values; each block starts with a flags byte, 0 meaning nothing fresh in the last second
 - F.Bus master speed selectable in the CLI: `fbus_master_baud_fast` (default `ON`, 460800); `OFF` runs at 115200 with the frame rate capped at 150 Hz (`PG_DRIVER_FBUS_MASTER_CONFIG` version bumped)
@@ -40,6 +41,16 @@ the APIs or flight performance.
 
 ## Flight Performance
 
+**Check bus servo setups after updating.** Servo N is now PWM output N
+and bus channel N; before, bus channels 1-18 were servos 9-26. Servo
+settings are reset to defaults (`PG_SERVO_PARAMS` v2), and so are the SBUS
+and F.Bus output settings (`PG_DRIVER_SBUS_OUT_CONFIG` v3,
+`PG_DRIVER_FBUS_MASTER_CONFIG` v7). Bus channels that were set to pass an RC
+channel through (`bus_servo_source_type = RX`) need a mixer rule with that RC
+channel as input. Mixer rules and servo pins are kept. A servo only on a bus
+is limited to 880-2159us; a servo with a pin keeps the PWM range, also when a
+bus sends it too.
+
 Horizon mode uses a per-axis cubic leveling curve, ramps in over 500ms
 on activation, and has its own `horizon_angle_limit` (#479).
 
@@ -57,6 +68,22 @@ on 4.6 will see a much lower throttle and headspeed than before: re-check the
 throttle curve and headspeed before the first flight (#567).
 
 ## MSP Changes
+
+### MSP_STATUS / MSP_SERVO / MSP_SERVO_CONFIGURATIONS / MSP_SET_SERVO_CONFIGURATION
+
+- plain servo indices: servo N is PWM output N and bus channel N. The servo count in `MSP_STATUS` and
+  `MSP_SERVO_CONFIGURATIONS` is the larger of the PWM servos and the servos the bus outputs send (before:
+  PWM servos + 18). `MSP_SERVO` sends all 24 outputs. `MSP_SET_SERVO_CONFIGURATION` takes any index below 24
+
+### MSP_MIXER_CONFIG / MSP_SET_MIXER_CONFIG
+
+- appended: `U8 sbus_out_channels`, `U8 fbus_master_channels` (8, 12, 16, 24; 0 when not built), `U8` servos
+  the bus outputs send, `U8` PWM servo count. The SET variant optionally takes the two channel counts; an
+  invalid count is refused
+
+### MSP_BUS_SERVO_CONFIG / MSP_SET_BUS_SERVO_CONFIG / MSP_GET_BUS_SERVO_CONFIG
+
+- removed (152, 153, 157): there is no bus source type any more, see Flight Performance
 
 - API version 12.10 (#484)
 
@@ -132,6 +159,9 @@ differs from the last read. No XACT traffic is sent while armed.
 
 ## CLI Changes
 
+- removed `bus_servo_source_type`; RC passthrough on a bus channel is a mixer rule
+- added `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 16, 24)
+- `servo`, `servo status` and `servo override` list servos 1-N without a PWM/bus split; `resource SERVO` covers 1-8
 - added `srxl2esc_motor2_channel`: SRXL2 channel carrying motor 2 for dual-motor Smart ESCs, 0 = off, 2..32 (#537)
 - added `airborne_mode`, `airborne_gyro_threshold`, `airborne_acc_threshold` (#480)
 - added `horizon_angle_limit` (#479)

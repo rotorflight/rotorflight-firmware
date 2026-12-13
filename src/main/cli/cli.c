@@ -2004,56 +2004,27 @@ static void cliModeColor(const char *cmdName, char *cmdline)
 #endif
 
 #ifdef USE_SERVOS
-static bool serialConfigHasBusServos(const serialConfig_t *config)
-{
-    if (!config) {
-        return false;
-    }
-
-    for (int i = 0; i < SERIAL_PORT_COUNT; i++) {
-        if (config->portConfigs[i].functionMask & (FUNCTION_SBUS_OUT | FUNCTION_FBUS_MASTER)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static bool shouldPrintBusServos(const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const serialConfig_t *serialConfigCurrent, const serialConfig_t *serialConfigDefault)
-{
-    const bool hasBusServos = serialConfigHasBusServos(serialConfigCurrent) || serialConfigHasBusServos(serialConfigDefault);
-
-    if (hasBusServos || !defaultServoParams) {
-        return hasBusServos;
-    }
-
-    for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-        if (memcmp(&servoParams[i], &defaultServoParams[i], sizeof(servoParams[i])) != 0) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const serialConfig_t *serialConfigCurrent, const serialConfig_t *serialConfigDefault, const char *headingStr)
+// Servo N drives PWM output N and bus channel N (SBUS, F.Bus). Servos in use
+// are always listed; a servo past the count only when it is not at its
+// defaults, so a backup keeps it.
+static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, const servoParam_t *defaultServoParams, const char *headingStr)
 {
     const char *format = "servo %u %u %d %d %u %u %u %u %u";
-    const uint8_t pwmServoCount = getServoCount();
-    const bool printBusServos = shouldPrintBusServos(servoParams, defaultServoParams, serialConfigCurrent, serialConfigDefault);
+    const uint8_t servoCount = getServoCount();
 
     headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
 
-    // Print PWM servos
-    if (pwmServoCount > 0) {
-        cliPrintLine("# PWM Servos");
-    }
-    for (uint32_t i = 0; i < pwmServoCount; i++) {
+    for (uint32_t i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
         const servoParam_t *servoConf = &servoParams[i];
         bool equalsDefault = false;
         if (defaultServoParams) {
+            equalsDefault = !memcmp(servoConf, &defaultServoParams[i], sizeof(*servoConf));
+        }
+        if (i >= servoCount && (!defaultServoParams || equalsDefault)) {
+            continue;
+        }
+        if (defaultServoParams) {
             const servoParam_t *defaultServoConf = &defaultServoParams[i];
-            equalsDefault = !memcmp(servoConf, defaultServoConf, sizeof(*servoConf));
             headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
             cliDefaultPrintLinef(dumpMask, equalsDefault, format,
                 i + 1,
@@ -2079,91 +2050,33 @@ static void printServo(dumpFlags_t dumpMask, const servoParam_t *servoParams, co
             servoConf->flags
         );
     }
+}
 
-    // Print Bus servos
-    if (printBusServos) {
-        for (uint32_t i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-            const servoParam_t *servoConf = &servoParams[i];
-            bool equalsDefault = false;
-            if (defaultServoParams) {
-                const servoParam_t *defaultServoConf = &defaultServoParams[i];
-                equalsDefault = !memcmp(servoConf, defaultServoConf, sizeof(*servoConf));
-                headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
-                cliDefaultPrintLinef(dumpMask, equalsDefault, format,
-                    i + 1,
-                    defaultServoConf->mid,
-                    defaultServoConf->min,
-                    defaultServoConf->max,
-                    defaultServoConf->rneg,
-                    defaultServoConf->rpos,
-                    defaultServoConf->rate,
-                    defaultServoConf->speed,
-                    defaultServoConf->flags
-                );
-            }
-            cliDumpPrintLinef(dumpMask, equalsDefault, format,
-                i + 1,
-                servoConf->mid,
-                servoConf->min,
-                servoConf->max,
-                servoConf->rneg,
-                servoConf->rpos,
-                servoConf->rate,
-                servoConf->speed,
-                servoConf->flags
-            );
-        }
-    }
+static const char *servoOutputName(uint8_t index)
+{
+    const bool pwm = hasServoPwmOutput(index);
+    const bool bus = isBusServo(index);
+    return (pwm && bus) ? " (PWM+BUS)" : bus ? " (BUS)" : "";
 }
 
 static void printServoStatus(uint8_t index)
 {
-    const bool hasBusServos = hasBusServosConfigured();
-    const bool isBusServo = hasBusServos && index >= BUS_SERVO_OFFSET;
-    
-    if (isBusServo) {
-        // Bus servos: S9-S26 (indices 8-25) displayed as S1-S18
-        const int busServoNum = index - BUS_SERVO_OFFSET + 1;
-        if (hasServoOverride(index))
-            cliPrintLinef("servo %d (S%d): %4dus %3d OVERRIDE", index+1, busServoNum,
-                getServoOutput(index),
-                getServoOverride(index));
-        else
-            cliPrintLinef("servo %d (S%d): %4dus %3d", index+1, busServoNum,
-                getServoOutput(index),
-                lrintf(mixerGetServoOutput(index) * 1000));
-    } else {
-        // PWM servos: S1-S8 (indices 0-7)
-        if (hasServoOverride(index))
-            cliPrintLinef("servo %d: %4dus %3d OVERRIDE", index+1,
-                getServoOutput(index),
-                getServoOverride(index));
-        else
-            cliPrintLinef("servo %d: %4dus %3d", index+1,
-                getServoOutput(index),
-                lrintf(mixerGetServoOutput(index) * 1000));
-    }
+    if (hasServoOverride(index))
+        cliPrintLinef("servo %d%s: %4dus %3d OVERRIDE", index+1, servoOutputName(index),
+            getServoOutput(index),
+            getServoOverride(index));
+    else
+        cliPrintLinef("servo %d%s: %4dus %3d", index+1, servoOutputName(index),
+            getServoOutput(index),
+            lrintf(mixerGetServoOutput(index) * 1000));
 }
 
 static void printServoOverride(uint8_t index)
 {
-    const bool hasBusServos = hasBusServosConfigured();
-    const bool isBusServo = hasBusServos && index >= BUS_SERVO_OFFSET;
-    
-    if (isBusServo) {
-        // Bus servos: S9-S26 (indices 8-25) displayed as S1-S18
-        const int busServoNum = index - BUS_SERVO_OFFSET + 1;
-        if (hasServoOverride(index))
-            cliPrintLinef("servo override %d (S%d) %d", index+1, busServoNum, getServoOverride(index));
-        else
-            cliPrintLinef("servo override %d (S%d) off", index+1, busServoNum);
-    } else {
-        // PWM servos
-        if (hasServoOverride(index))
-            cliPrintLinef("servo override %d %d", index+1, getServoOverride(index));
-        else
-            cliPrintLinef("servo override %d off", index+1);
-    }
+    if (hasServoOverride(index))
+        cliPrintLinef("servo override %d %d", index+1, getServoOverride(index));
+    else
+        cliPrintLinef("servo override %d off", index+1);
 }
 
 static void cliServo(const char *cmdName, char *cmdline)
@@ -2173,10 +2086,8 @@ static void cliServo(const char *cmdName, char *cmdline)
     char *saveptr, *ptr;
     int count = 0;
 
-    // Show PWM servos + bus servos if SBUS/FBUS is enabled
-    const int pwmServoCount = getServoCount();
-    const bool hasBusServos = hasBusServosConfigured();
-    const int servoCount = hasBusServos ? MAX_SUPPORTED_SERVOS : pwmServoCount;
+    // The servos in use: on a PWM output, a bus channel (SBUS, F.Bus) or both
+    const int servoCount = getServoCount();
 
     ptr = strtok_r(cmdline, " ", &saveptr);
     while (ptr && count < ARGS_MAX) {
@@ -2185,35 +2096,17 @@ static void cliServo(const char *cmdName, char *cmdline)
     }
 
     if (count == 0) {
-        printServo(DUMP_MASTER, servoParams(0), NULL, serialConfig(), NULL, NULL);
+        printServo(DUMP_MASTER, servoParams(0), NULL, NULL);
     }
     else if (strcasecmp(args[FUNC], "status") == 0) {
-        if (pwmServoCount > 0) {
-            cliPrintLine("# PWM Servos");
-            for (int i = 0; i < pwmServoCount; i++) {
-                printServoStatus(i);
-            }
-        }
-        if (hasBusServos) {
-            cliPrintLine("# Bus Servos");
-            for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-                printServoStatus(i);
-            }
+        for (int i = 0; i < servoCount; i++) {
+            printServoStatus(i);
         }
     }
     else if (strcasecmp(args[FUNC], "override") == 0) {
         if (count == 1) {
-            if (pwmServoCount > 0) {
-                cliPrintLine("# PWM Servos");
-                for (int i = 0; i < pwmServoCount; i++) {
-                    printServoOverride(i);
-                }
-            }
-            if (hasBusServos) {
-                cliPrintLine("# Bus Servos");
-                for (int i = BUS_SERVO_OFFSET; i < MAX_SUPPORTED_SERVOS; i++) {
-                    printServoOverride(i);
-                }
+            for (int i = 0; i < servoCount; i++) {
+                printServoOverride(i);
             }
         }
         else if (count == 2) {
@@ -5401,7 +5294,7 @@ const cliResourceValue_t resourceTable[] = {
 #endif
     DEFA( OWNER_MOTOR,         PG_MOTOR_CONFIG, motorConfig_t, dev.ioTags[0], MAX_SUPPORTED_MOTORS ),
 #ifdef USE_SERVOS
-    DEFA( OWNER_SERVO,         PG_SERVO_CONFIG, servoConfig_t, ioTags[0], MAX_SUPPORTED_SERVOS ),
+    DEFA( OWNER_SERVO,         PG_SERVO_CONFIG, servoConfig_t, ioTags[0], MAX_SUPPORTED_PWM_SERVOS ),
 #endif
 #if defined(USE_PPM)
     DEFS( OWNER_PPMINPUT,      PG_PPM_CONFIG, ppmConfig_t, ioTag ),
@@ -6605,7 +6498,7 @@ static void printConfig(const char *cmdName, char *cmdline, bool doDiff)
             printSerial(dumpMask, &serialConfig_Copy, serialConfig(), "serial");
 
 #ifdef USE_SERVOS
-            printServo(dumpMask, servoParams_CopyArray, servoParams(0), &serialConfig_Copy, serialConfig(), "servo");
+            printServo(dumpMask, servoParams_CopyArray, servoParams(0), "servo");
 #endif
 
             printMixerInputs(dumpMask, mixerInputs_CopyArray, mixerInputs(0), "mixer input");

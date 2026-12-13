@@ -22,7 +22,6 @@
 
 #include "pg/pg_ids.h"
 #include "pg/servos.h"
-#include "bus_servo.h"
 
 #include "config/config_reset.h"
 
@@ -31,16 +30,22 @@
 #include "flight/servos.h"
 
 
+// ioTags went from MAX_SUPPORTED_SERVOS entries to the MAX_SUPPORTED_PWM_SERVOS that ever
+// had a pin. The version is kept on purpose: a stored config with the same version is copied
+// as far as it fits (pgLoad()), which keeps the servo pins, while a new version would reset
+// them to defaults that a unified target does not have.
 PG_REGISTER_WITH_RESET_FN(servoConfig_t, servoConfig, PG_SERVO_CONFIG, 1);
 
 void pgResetFn_servoConfig(servoConfig_t *servoConfig)
 {
-    for (unsigned i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
+    for (unsigned i = 0; i < MAX_SUPPORTED_PWM_SERVOS; i++) {
         servoConfig->ioTags[i] = timerioTagGetByUsage(TIM_USE_SERVO, i);
     }
 }
 
-PG_REGISTER_ARRAY_WITH_RESET_FN(servoParam_t, MAX_SUPPORTED_SERVOS, servoParams, PG_SERVO_PARAMS, 1);
+// Version 2: servo N is PWM output N and bus channel N, 24 servos. Before, S9-S26 were
+// bus channels 1-18 with their own defaults.
+PG_REGISTER_ARRAY_WITH_RESET_FN(servoParam_t, MAX_SUPPORTED_SERVOS, servoParams, PG_SERVO_PARAMS, 2);
 
 void pgResetFn_servoParams(servoParam_t *instance)
 {
@@ -55,15 +60,6 @@ void pgResetFn_servoParams(servoParam_t *instance)
                      .speed = DEFAULT_SERVO_SPEED,
                      .flags = DEFAULT_SERVO_FLAGS,
         );
-        
-        // S1-S8 (indices 0-7) are PWM servos with wider range
-        // S9-S26 (indices 8-25) are BUS servos with constrained range
-        if (i > 7) {
-            instance[i].min = DEFAULT_BUS_SERVO_MIN;
-            instance[i].max = DEFAULT_BUS_SERVO_MAX;
-            instance[i].rneg = DEFAULT_BUS_SERVO_SCALE;
-            instance[i].rpos = DEFAULT_BUS_SERVO_SCALE;
-        }
     }
 }
 
