@@ -24,6 +24,9 @@
 
 #include "common/maths.h"
 
+#include "drivers/fbus_master.h"
+#include "drivers/sbus_output.h"
+
 #include "io/serial.h"
 
 #include "pg/bus_servo.h"
@@ -57,16 +60,19 @@ uint8_t busOutServoCount(uint8_t channels)
     return (channels == 16) ? 18 : channels;
 }
 
+// The servos the running bus outputs send. A driver opens its port at boot only:
+// a port function changed over MSP takes effect after the reboot, and until then
+// the running driver keeps sending, so its servos must keep being processed.
 uint8_t getBusServoCount(void)
 {
     uint8_t count = 0;
 #ifdef USE_FBUS_MASTER
-    if (findSerialPortConfig(FUNCTION_FBUS_MASTER)) {
+    if (fbusMasterIsEnabled()) {
         count = MAX(count, busOutServoCount(busOutChannelCount(fbusMasterConfig()->channels)));
     }
 #endif
 #ifdef USE_SBUS_OUTPUT
-    if (findSerialPortConfig(FUNCTION_SBUS_OUT)) {
+    if (sbusOutIsEnabled()) {
         count = MAX(count, busOutServoCount(MIN(busOutChannelCount(sbusOutConfig()->channels), 16)));
     }
 #endif

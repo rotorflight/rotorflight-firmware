@@ -71,6 +71,7 @@ static uint8_t xactSaveServoIndex = 0;
 static uint8_t xactSaveFailedField = 0;
 static xactServoParams_t xactSaveParams;       // the values saved, to compare the read-back with
 static uint16_t xactSaveAppId = 0;             // the App ID the servo has after the save
+static uint16_t xactSaveOldAppId = 0;          // the App ID it had before
 
 // XACT servo tracking (separate from general sensor discovery)
 static xactServo_t xactServos[XACT_MAX_SERVOS];
@@ -309,9 +310,11 @@ void fbusXactTrackServo(uint8_t phyID, uint16_t appId, timeUs_t currentTimeUs)
             // A different App ID showing up for a Physical ID we already track means two
             // servos are answering the same bus address -- flag it rather than silently
             // overwriting one servo's identity with the other's.
-            // While this servo's save is written it may answer with its old or its new App ID.
+            // While this servo's save is written it may answer with its old or its new App ID;
+            // any other App ID is a second servo, also during a save.
             const bool beingSaved = xactSaveState == XACT_SAVE_WRITING && xactSaveServoIndex == i;
-            if (xactServos[i].appId != appId && !beingSaved) {
+            const bool expected = beingSaved && (appId == xactSaveOldAppId || appId == xactSaveAppId);
+            if (xactServos[i].appId != appId && !expected) {
                 xactServos[i].appIdConflict = true;
             }
             xactServos[i].appId = appId;
@@ -419,8 +422,8 @@ static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
         }
         // Read the servo back at the address it has now
         xactSaveState = XACT_SAVE_VERIFYING;
+        // A conflict seen during the save stays: only the old and new App ID were expected
         xactServos[xactSaveServoIndex].appId = xactSaveAppId;
-        xactServos[xactSaveServoIndex].appIdConflict = false;
         xactStartRead(xactSaveServoIndex);
         return false;
     }
@@ -665,6 +668,14 @@ bool fbusXactRequestParamsRead(uint8_t phyID)
 
     for (uint8_t i = 0; i < xactServoCount; i++) {
         if (xactServos[i].phyID == phyID) {
+            // The read-back of a save keeps the reader until it is done, so requests for other
+            // servos can not hold the save in VERIFYING. That servo is read after it: the reads
+            // that follow take every servo not read yet (xactAdvanceReadField()).
+            if (xactSaveState == XACT_SAVE_VERIFYING && i != xactSaveServoIndex) {
+                xactServos[i].paramsReadFailed = false;
+                return true;
+            }
+
             // Don't restart a read that's already in flight for this same servo
             const bool alreadyReadingThisServo = (xactReadServoIndex == i) &&
                 (xactReadState == XACT_READ_STATE_READING || xactReadState == XACT_READ_STATE_WAIT_POLL);
@@ -812,6 +823,17 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
         }
     }
 
+    // Refuse to move onto an App ID another discovered servo has: the two would share it, and
+    // the rename after it, sent to the new App ID, would readdress the other servo too
+    if (cachedParams->appIdOffset != newParams->appIdOffset) {
+        const uint16_t targetAppId = FBUS_SERVO_DATA_BASE + newParams->appIdOffset;
+        for (uint8_t i = 0; i < xactServoCount; i++) {
+            if (i != (uint8_t)servoIndex && xactServos[i].appId == targetAppId) {
+                return false;
+            }
+        }
+    }
+
     // Every field but the servo's own address goes to the address it answers on now, the
     // same one the duplicate check above tested
     const uint8_t oldPhyID = phyID;
@@ -898,6 +920,7 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     uint16_t newAppId = oldAppId;
     if (cachedParams->appIdOffset != newParams->appIdOffset) {
         newAppId = FBUS_SERVO_DATA_BASE + newParams->appIdOffset;
+        // checked before anything is queued, see the App ID check above
         xactQueueWrite(oldPhyID, oldAppId, XACT_FIELD_APP_ID_BASE, newParams->appIdOffset, oldPhyID, newAppId);
         cachedParams->appIdOffset = newParams->appIdOffset;
         hasChanges = true;
@@ -922,6 +945,7 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     xactSaveServoIndex = servoIndex;
     xactSaveParams = *cachedParams;
     xactSaveAppId = newAppId;
+    xactSaveOldAppId = oldAppId;
 
     if (!hasChanges) {
         // Nothing to change is not an error: the servo already has these values

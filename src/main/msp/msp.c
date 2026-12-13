@@ -2800,7 +2800,13 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
                 sbufInit(&packetOut.buf, dst->ptr, dst->end);
                 packetIn.cmd = newMSP;
                 mspFcProcessCommand(srcDesc, &packetIn, &packetOut, NULL);
-                uint8_t mspSize = sbufPtr(&packetOut.buf) - dst->ptr;
+                int mspSize = sbufPtr(&packetOut.buf) - dst->ptr;
+                // Each reply's length is one byte: a longer one (MSP_MIXER_RULES with 48
+                // rules is 336 bytes) ends the batch, as a reply that does not fit does.
+                // It can still be requested on its own.
+                if (mspSize > UINT8_MAX) {
+                    break;
+                }
                 mspSize++; // need to add length information for each MSP
                 bytesRemaining -= mspSize;
                 if (bytesRemaining >= 0) {

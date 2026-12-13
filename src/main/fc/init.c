@@ -729,6 +729,10 @@ void init(void)
 #ifdef USE_FBUS_MASTER
     fbusMasterInit();
 #endif
+#ifdef USE_SERVOS
+    // The bus servos count once their drivers run
+    servoUpdateCount();
+#endif
 #ifdef USE_CRSF_SENSORS
     crsfSensorsInit();
 #endif

@@ -282,6 +282,17 @@ TEST_F(FbusXactTest, FlashSaveIsLastAndTheServoIsLeftToSettle)
     ASSERT_NE(0u, flashUs);
     ASSERT_NE(0u, readBackUs);
     EXPECT_GE(readBackUs - flashUs, 100000u);
+
+    // The last two writes before the read-back: the prime, then the flash save
+    std::vector<uint8_t> writes;
+    for (const auto &frame : sent) {
+        if (frame.prim == XACT_FRAME_TYPE_WRITE) {
+            writes.push_back(frame.data[0]);
+        }
+    }
+    ASSERT_GE(writes.size(), 2u);
+    EXPECT_EQ(XACT_FIELD_SAVE_PRIME, writes[writes.size() - 2]);
+    EXPECT_EQ(XACT_FIELD_WRITE_FLASH, writes.back());
 }
 
 TEST_F(FbusXactTest, UnansweredWriteIsSentOnceMore)
@@ -470,6 +481,80 @@ TEST_F(FbusXactTest, NewAppIdInTelemetryDuringTheSaveIsNoConflict)
     runSave();
     EXPECT_EQ(XACT_SAVE_OK, fbusXactGetSaveState(5, NULL));
     EXPECT_FALSE(fbusXactHasServoConflict(5));
+}
+
+TEST_F(FbusXactTest, ForeignAppIdDuringTheSaveIsAConflict)
+{
+    addServo(5, 0);
+    discover(5);
+
+    // A range-only save keeps the App ID: another one on this Physical ID is a second servo
+    xactServoParams_t params = paramsOf(5);
+    params.range = 1;
+    ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+    step();
+    fbusXactTrackServo(5, FBUS_SERVO_DATA_BASE + 7, testTimeUs);
+    EXPECT_TRUE(fbusXactHasServoConflict(5));
+
+    // and the read-back does not clear it
+    runSave();
+    EXPECT_TRUE(fbusXactHasServoConflict(5));
+}
+
+TEST_F(FbusXactTest, MovingOntoAnotherServosAppIdIsRefused)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+    discover(6);
+
+    xactServoParams_t params = paramsOf(5);
+    params.appIdOffset = 1;
+    EXPECT_FALSE(fbusXactCompareAndWriteParams(5, &params));
+
+    // with a rename the Physical ID write would go to the shared App ID and move the other servo
+    params = paramsOf(5);
+    params.appIdOffset = 1;
+    params.physicalId = 7;
+    EXPECT_FALSE(fbusXactCompareAndWriteParams(5, &params));
+    EXPECT_FALSE(fbusXactIsSaving());
+
+    runSave();
+    EXPECT_EQ(0, first.writes[XACT_FIELD_APP_ID_BASE]);
+    EXPECT_EQ(0, second.writes[XACT_FIELD_PHYSICAL_ID]);
+    EXPECT_EQ(6, second.phy());
+}
+
+TEST_F(FbusXactTest, ReadRequestsForAnotherServoDoNotHoldTheReadBack)
+{
+    addServo(5, 0);
+    SimServo &other = addServo(6, 1);
+    discover(5);
+    other.present = false;      // its first read fails: not ready, as a client keeps asking for it
+    discover(6);
+    other.present = true;
+    ASSERT_FALSE(fbusXactIsServoParamsReady(6));
+
+    xactServoParams_t params = paramsOf(5);
+    params.range = 1;
+    ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+
+    // A client polling both servos' parameters while the save is read back
+    bool verifying = false;
+    for (int i = 0; i < 3000 && fbusXactIsSaving(); i++) {
+        step();
+        if (fbusXactGetSaveState(5, NULL) == XACT_SAVE_VERIFYING) {
+            verifying = true;
+            fbusXactRequestParamsRead(6);
+            fbusXactRequestParamsRead(5);
+        }
+    }
+    EXPECT_TRUE(verifying);
+    EXPECT_EQ(XACT_SAVE_OK, fbusXactGetSaveState(5, NULL));
+
+    // and the other servo is read after it
+    run();
+    EXPECT_TRUE(fbusXactIsServoParamsReady(6));
 }
 
 TEST_F(FbusXactTest, ArmingPausesTheSave)

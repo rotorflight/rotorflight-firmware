@@ -384,6 +384,9 @@ void servoInit(void)
         servoOutput[index] = servoParams(index)->mid;
         servoOverride[index] = SERVO_OVERRIDE_OFF;
         servoOverrideTimed[index] = false;
+        // The speed limits start from the first mixer output
+        servoInput[index] = 0;
+        servoInputSet[index] = false;
     }
 
     // An output without a pin is skipped, not the end of the list: SERVO 4

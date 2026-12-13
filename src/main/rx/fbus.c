@@ -205,11 +205,25 @@ static serialPort_t *fbusPort;
 static uint32_t fbusBaudRate;
 static volatile timeDelta_t fbusRxTimeoutUs = FBUS_RX_TIMEOUT;
 
+// Our own uplink frame (length byte 8, like a downlink) is on the wire for its
+// bytes plus the end-of-frame gap after the write. On a half-duplex line the
+// UART may hear it: a standalone downlink is not taken in that window, so an
+// echo of our reply can not pass for a new poll.
+#define FBUS_UPLINK_FRAME_BYTES (FBUS_UPLINK_FRAME_LENGTH + 2)    // length, payload, checksum
+static volatile timeUs_t uplinkWrittenUs = 0;
+static volatile timeDelta_t uplinkEchoWindowUs = 0;
+
 static void fbusSetBaudRate(uint32_t baudRate)
 {
     fbusBaudRate = baudRate;
     const timeDelta_t bytesUs = FBUS_RX_TIMEOUT_BYTES * FBUS_BITS_PER_BYTE * 1000000 / baudRate;
     fbusRxTimeoutUs = MAX(FBUS_RX_TIMEOUT, bytesUs);
+    uplinkEchoWindowUs = FBUS_UPLINK_FRAME_BYTES * FBUS_BITS_PER_BYTE * 1000000 / baudRate + fbusRxTimeoutUs;
+}
+
+static bool inUplinkEchoWindow(timeUs_t currentTimeUs)
+{
+    return uplinkWrittenUs && cmpTimeUs(currentTimeUs, uplinkWrittenUs) <= uplinkEchoWindowUs;
 }
 static bool fbusBaudLocked;
 static uint8_t fbusBaudGoodFrames;
@@ -310,11 +324,11 @@ static void fbusDataReceive(uint16_t byte, void *callback_data)
                 writeBuffer(byte);
                 controlFrameSize = byte + 4;
                 state = FS_CONTROL_FRAME_TYPE;
-            } else if (byte == FBUS_DOWNLINK_FRAME_LENGTH) {
+            } else if (byte == FBUS_DOWNLINK_FRAME_LENGTH && !inUplinkEchoWindow(currentTimeUs)) {
                 // A downlink frame on its own, not right after a control
                 // frame: some receivers send them so (#311). The length is
                 // none of the control frames', and the checksum still has
-                // to pass.
+                // to pass. Not while our own uplink may echo back.
                 clearWriteBuffer();
                 writeBuffer(FT_DOWNLINK);
                 writeBuffer(byte);
@@ -373,6 +387,7 @@ static void fbusDataReceive(uint16_t byte, void *callback_data)
 #if defined(USE_TELEMETRY_SMARTPORT)
 static void writeUplinkFramePhyID(uint8_t phyID, const smartPortPayload_t *payload)
 {
+    uplinkWrittenUs = micros();
     serialWrite(fbusPort, FBUS_UPLINK_FRAME_LENGTH);
     serialWrite(fbusPort, phyID);
 

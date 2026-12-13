@@ -60,6 +60,7 @@ extern "C" {
 #define DOWNLINK_LENGTH 8
 #define CONTROL_TYPE_RC 0xFF
 #define FRAME_ID_DATA 0x10
+#define FRAME_ID_NULL 0x00
 
 static const uint32_t BAUD_FBUS = 460800;
 static const uint32_t BAUD_FPORT2 = 115200;
@@ -100,7 +101,9 @@ extern "C" {
     static serialPortVTable testVTable;
 
     void serialSetBaudRate(serialPort_t *port, uint32_t baudRate) { UNUSED(port); UNUSED(baudRate); }
-    void serialWrite(serialPort_t *port, uint8_t ch) { UNUSED(port); UNUSED(ch); }
+    // What the FC sends back on the line
+    static std::vector<uint8_t> written;
+    void serialWrite(serialPort_t *port, uint8_t ch) { UNUSED(port); written.push_back(ch); }
     void serialWriteBuf(serialPort_t *port, const uint8_t *data, int count) { UNUSED(port); UNUSED(data); UNUSED(count); }
     bool isSerialTransmitBufferEmpty(const serialPort_t *port) { UNUSED(port); return true; }
 
@@ -210,6 +213,20 @@ static void start(bool fport2)
     idle(10000);
     drain();
     rcFrames = 0;
+    written.clear();
+}
+
+// After the reply delay: frameStatus asks for processing, processFrame writes the reply
+static void reply(void)
+{
+    idle(600);
+    // one buffered frame per call
+    for (int i = 0; i < 20; i++) {
+        if (rxState.rcFrameStatusFn(&rxState) & RX_FRAME_PROCESSING_REQUIRED) {
+            rxState.rcProcessFrameFn(&rxState);
+            return;
+        }
+    }
 }
 
 // One byte at 115200 takes 87 us; a receiver with a little slack between
@@ -323,4 +340,31 @@ TEST(FbusRxTest, StrayDownlinkLengthDoesNotEatTheNextFrame)
     drain();
 
     EXPECT_EQ(1, rcFrames);
+}
+
+// A null poll gets a null reply, a frame of length 8 like a downlink. On a
+// half-duplex line the UART can hear it: that echo must not pass for a new
+// poll and get a reply of its own.
+TEST(FbusRxTest, EchoOfOurReplyIsNotAPoll)
+{
+    start(false);
+
+    idle(5000);
+    feed(control16(), 22);
+    feed(downlink(FBUS_FC_COMMON_PHYSICAL_ID, FRAME_ID_NULL), 22);
+    reply();
+    ASSERT_EQ(10u, written.size());
+    EXPECT_EQ(DOWNLINK_LENGTH, written[0]);
+
+    const std::vector<uint8_t> echo = written;
+    written.clear();
+    feed(echo, 22);
+    reply();
+    EXPECT_TRUE(written.empty());
+
+    // A poll on its own after our reply has left the line still gets one
+    idle(2000);
+    feed(downlink(FBUS_FC_COMMON_PHYSICAL_ID, FRAME_ID_NULL), 22);
+    reply();
+    EXPECT_EQ(10u, written.size());
 }
