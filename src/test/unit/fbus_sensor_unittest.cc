@@ -40,13 +40,14 @@ timeUs_t micros(void) { return testTimeUs; }
 timeMs_t millis(void) { return testTimeUs / 1000; }
 void fbusXactTrackServo(uint8_t, uint16_t, timeUs_t) {}
 
-// GPS (an FBUS GPS feeds it; not tested here)
+// GPS (an FBUS GPS feeds it)
 uint8_t atomic_BASEPRI;
 gpsConfig_t gpsConfig_System;
 gpsData_t gpsData;
 gpsSolutionData_t gpsSol;
 uint8_t GPS_update;
-bool gpsUsesFbusTransport(void) { return false; }
+static bool gpsFbusTransport = false;
+bool gpsUsesFbusTransport(void) { return gpsFbusTransport; }
 void gpsSetFixState(bool) {}
 void sensorsClear(uint32_t) {}
 }
@@ -309,4 +310,82 @@ TEST(FbusGpsConvertTest, SpeedInCmPerSecond)
     EXPECT_EQ(1000, fbusGpsConvertSpeed(19438));       // 10 m/s
     EXPECT_EQ(2572, fbusGpsConvertSpeed(50000));       // 50 kn
     EXPECT_EQ(UINT16_MAX, fbusGpsConvertSpeed(0xFFFFFFFF));
+}
+
+// A FrSky GPS on 0x03: latitude and longitude share App ID 0x0800, bit 31 set for longitude
+static const uint8_t GPS_ID = 0x03;
+static const uint16_t GPS_LAT_LON = 0x0800;
+static const uint32_t GPS_LON_BIT = 1U << 31;
+
+class FbusGpsFeedTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        testTimeUs = 1000;
+        memset(fbusMasterConfigMutable(), 0, sizeof(fbusMasterConfig_t));
+        for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
+            fbusMasterConfigMutable()->forwardedSensors[i] = FBUS_INVALID_PHYSICAL_ID;
+        }
+        fbusSensorInit();
+        memset(&gpsSol, 0, sizeof(gpsSol));
+        GPS_update = 0;
+        gpsFbusTransport = true;
+    }
+
+    void TearDown() override
+    {
+        gpsFbusTransport = false;
+    }
+
+    // one task pass; true if it fed a GPS sample
+    static bool update(void)
+    {
+        GPS_update = 0;
+        fbusSensorUpdate(testTimeUs);
+        return (GPS_update & GPS_MSP_UPDATE) != 0;
+    }
+};
+
+TEST_F(FbusGpsFeedTest, PositionIsFedOnce)
+{
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, 600000);
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, GPS_LON_BIT | 300000);
+
+    EXPECT_TRUE(update());
+    EXPECT_EQ(fbusGpsConvertLatLon(600000), gpsSol.llh.lat);
+    EXPECT_EQ(fbusGpsConvertLatLon(300000), gpsSol.llh.lon);
+
+    // later passes without a new value do not feed the same position again
+    testTimeUs += 7000;
+    EXPECT_FALSE(update());
+    testTimeUs += 7000;
+    EXPECT_FALSE(update());
+}
+
+TEST_F(FbusGpsFeedTest, WaitsForLatitudeAndLongitude)
+{
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, 600000);
+    EXPECT_FALSE(update());
+
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, GPS_LON_BIT | 300000);
+    EXPECT_TRUE(update());
+
+    // the next sample is fed once its latitude and longitude are both new
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, 600010);
+    EXPECT_FALSE(update());
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, GPS_LON_BIT | 300010);
+    EXPECT_TRUE(update());
+    EXPECT_EQ(fbusGpsConvertLatLon(600010), gpsSol.llh.lat);
+    EXPECT_EQ(fbusGpsConvertLatLon(300010), gpsSol.llh.lon);
+}
+
+TEST_F(FbusGpsFeedTest, HalfPositionDoesNotOutliveTheTimeout)
+{
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, 600000);
+    testTimeUs += 1500000;
+    EXPECT_FALSE(update());
+
+    // a longitude after the GPS went stale does not pair with the old latitude
+    fbusSensorProcessData(GPS_ID, GPS_LAT_LON, GPS_LON_BIT | 300000);
+    EXPECT_FALSE(update());
 }

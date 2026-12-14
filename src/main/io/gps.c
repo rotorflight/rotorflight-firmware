@@ -851,8 +851,17 @@ void gpsUpdate(timeUs_t currentTimeUs)
 
         case GPS_STATE_RECEIVING_DATA:
             // check for no data/gps timeout/cable disconnection etc
-            // Skip timeout check for MSP/FBUS GPS (data comes from other sources)
-            if (gpsConfig()->provider != GPS_MSP && !gpsUsesFbusTransport()) {
+            if (gpsUsesFbusTransport()) {
+                // fbusSensorUpdate() stamps lastMessage with each new position. Without
+                // one, leave RECEIVING_DATA so gpsIsHealthy() reports the loss (GPS
+                // rescue); the next position brings the state back.
+                if (millis() - gpsData.lastMessage > GPS_TIMEOUT) {
+                    gpsData.timeouts++;
+                    gpsSetState(GPS_STATE_INITIALIZED);
+                }
+            }
+            // Skip timeout check for MSP GPS (data comes from other sources)
+            else if (gpsConfig()->provider != GPS_MSP) {
                 if (millis() - gpsData.lastMessage > GPS_TIMEOUT) {
                     gpsSetState(GPS_STATE_LOST_COMMUNICATION);
 #ifdef USE_GPS_UBLOX
