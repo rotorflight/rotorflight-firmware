@@ -66,6 +66,7 @@
 #include "io/serial_4way.h"
 
 #include "esc_sensor.h"
+#include "sbus2_esc.h"
 
 #include "drivers/time.h"
 
@@ -3814,32 +3815,19 @@ static serialReceiveCallbackPtr graupnerSensorInit(void)
  * ESC Sensor
  * ――――――――――――――――――――――――――――――――――――――――――――――――――――――――
  *    The ESC uses 8 consecutive slots from the start slot set when the
- *    sensor is registered on the radio. The start slot is detected here as
- *    the lowest slot that answers, so no other sensor may sit below it.
+ *    sensor is registered on the radio. The block is found by its voltage
+ *    slot (bit 15 set) with 7 answering slots after it, else as the lowest
+ *    slot that answers. Slot layout and decoding: sensors/sbus2_esc.h
  *
- *    Slot layout as the Kontronik / Scorpion ESC sensors (the layout
- *    telemetry/sbus2_sensors.c sends), Big-Endian:
- *
- *      +0:     Voltage (0.01V, bit 15 set)
- *      +1:     Consumption (mAh)
- *      +2:     RPM / 6
- *      +3:     Current (0.01A)
- *      +4:     Temperature (°C)
- *      +5:     BEC temperature (°C)
- *      +6:     BEC current (0.01A)
- *      +7:     PWM (%)
- *
- *    Debug mode ESC_SENSOR holds the 8 raw slot values for this protocol,
- *    to check the layout against what the radio shows.
+ *    Debug mode ESC_SENSOR holds the 8 raw slot values from the block start
+ *    (or the lowest slot that answers, when no block is found), to check
+ *    the layout against what the radio shows. ESC_SENSOR_DATA[6] holds the
+ *    start slot.
  *
  */
 
 #define SBUS2_FRAME_LENGTH          25
-#define SBUS2_PAGE_COUNT            4
-#define SBUS2_SLOTS_PER_PAGE        8
-#define SBUS2_SLOT_COUNT_TOTAL      (SBUS2_PAGE_COUNT * SBUS2_SLOTS_PER_PAGE)
 #define SBUS2_SLOT_LENGTH           3
-#define SBUS2_ESC_SLOTS             8
 
 #define SBUS2_BOOT_DELAY_MS         2000
 // Frame (25 bytes * 120us = 3ms) + 2ms + 8 slots * 660us = 10.3ms, plus margin
@@ -3862,19 +3850,6 @@ static uint8_t sbus2SlotBuffer[SBUS2_SLOT_LENGTH];
 
 static volatile uint16_t sbus2SlotData[SBUS2_SLOT_COUNT_TOTAL];
 static volatile uint32_t sbus2SlotSeen = 0;
-
-// Slot number from a slot id, or -1
-static int sbus2SlotNumber(uint8_t id)
-{
-    if ((id & 0x07) != 0x03)
-        return -1;
-
-    const uint8_t rev = id >> 5;
-    const uint8_t pos = ((rev & 1) << 2) | (rev & 2) | ((rev & 4) >> 2);
-    const uint8_t page = ((id & 0x10) ? 1 : 0) | ((id & 0x08) ? 2 : 0);
-
-    return page * SBUS2_SLOTS_PER_PAGE + pos;
-}
 
 static FAST_CODE void sbus2DataReceive(uint16_t c, void *data)
 {
@@ -3915,6 +3890,11 @@ static FAST_CODE void sbus2DataReceive(uint16_t c, void *data)
 
 static void sbus2DecodeEsc(timeUs_t currentTimeUs)
 {
+    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL];
+
+    for (int i = 0; i < SBUS2_SLOT_COUNT_TOTAL; i++)
+        slots[i] = sbus2SlotData[i];
+
     // slot 0 is the receiver's own
     const uint32_t seen = sbus2SlotSeen & ~1U;
 
@@ -3923,53 +3903,44 @@ static void sbus2DecodeEsc(timeUs_t currentTimeUs)
     if (seen == 0)
         return;
 
-    const unsigned start = __builtin_ctz(seen);
+    const int start = sbus2EscFindBlock(seen, slots);
 
-    if (start + SBUS2_ESC_SLOTS > SBUS2_SLOT_COUNT_TOTAL) {
-        totalCrcErrorCount++;
-        return;
-    }
-
-    const uint32_t mask = ((1U << SBUS2_ESC_SLOTS) - 1) << start;
-
-    // wait for all slots of the sensor
-    if ((seen & mask) != mask) {
-        totalCrcErrorCount++;
-        return;
-    }
-
-    const volatile uint16_t *slot = &sbus2SlotData[start];
-
-    const uint16_t voltage = slot[0] & 0x7FFF;
-    const uint16_t capacity = slot[1];
-    const uint32_t rpm = slot[2] * 6;
-    const uint16_t current = slot[3];
-    const int16_t temp = (int16_t)slot[4];
-    const int16_t becTemp = (int16_t)slot[5];
-    const uint16_t becCurrent = slot[6];
-    const uint16_t pwm = slot[7];
-
-    escSensorData[0].age = 0;
-    escSensorData[0].erpm = rpm;
-    escSensorData[0].pwm = pwm * 10;
-    escSensorData[0].voltage = applyVoltageCorrection(voltage * 10);
-    escSensorData[0].current = applyCurrentCorrection(current * 10);
-    escSensorData[0].consumption = applyConsumptionCorrection(capacity);
-    escSensorData[0].temperature = temp * 10;
-    escSensorData[0].temperature2 = becTemp * 10;
-    escSensorData[0].bec_current = becCurrent * 10;
+    // raw slots, also when the block is incomplete
+    const int debugStart = (start >= 0) ? start :
+        MIN((int)__builtin_ctz(seen), SBUS2_SLOT_COUNT_TOTAL - SBUS2_ESC_SLOTS);
 
     for (int i = 0; i < SBUS2_ESC_SLOTS; i++) {
-        DEBUG(ESC_SENSOR, i, slot[i]);
+        DEBUG(ESC_SENSOR, i, slots[debugStart + i]);
     }
 
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_RPM, rpm);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_PWM, pwm);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_TEMP, temp);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_VOLTAGE, voltage);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CURRENT, current);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CAPACITY, capacity);
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_EXTRA, start);
+
+    // wait for all slots of the sensor
+    if (start < 0) {
+        totalCrcErrorCount++;
+        return;
+    }
+
+    sbus2EscValues_t esc;
+
+    sbus2EscDecode(&slots[start], &esc);
+
+    escSensorData[0].age = 0;
+    escSensorData[0].erpm = esc.rpm;
+    escSensorData[0].pwm = esc.pwm;
+    escSensorData[0].voltage = applyVoltageCorrection(esc.voltage);
+    escSensorData[0].current = applyCurrentCorrection(esc.current);
+    escSensorData[0].consumption = applyConsumptionCorrection(esc.consumption);
+    escSensorData[0].temperature = esc.temperature;
+    escSensorData[0].temperature2 = esc.temperature2;
+    escSensorData[0].bec_current = esc.becCurrent;
+
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_RPM, esc.rpm);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_PWM, esc.pwm);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_TEMP, esc.temperature);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_VOLTAGE, esc.voltage);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CURRENT, esc.current);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CAPACITY, esc.consumption);
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_AGE, 0);
 
     combinedNeedsUpdate = true;
