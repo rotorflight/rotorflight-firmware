@@ -3815,14 +3815,15 @@ static serialReceiveCallbackPtr graupnerSensorInit(void)
  * ESC Sensor
  * ――――――――――――――――――――――――――――――――――――――――――――――――――――――――
  *    The ESC uses 8 consecutive slots from the start slot set when the
- *    sensor is registered on the radio. The block is found by its voltage
- *    slot (bit 15 set) with 7 answering slots after it, else as the lowest
- *    slot that answers. Slot layout and decoding: sensors/sbus2_esc.h
+ *    sensor is registered on the radio. The start slot is detected here as
+ *    the lowest slot that answers, so no other sensor may sit below it.
+ *    Slot layout and decoding: sensors/sbus2_esc.h
  *
- *    Debug mode ESC_SENSOR holds the 8 raw slot values from the block start
- *    (or the lowest slot that answers, when no block is found), to check
- *    the layout against what the radio shows. ESC_SENSOR_DATA[6] holds the
- *    start slot.
+ *    The RPM is the motor's own (mechanical) RPM: set motor_poles = 2.
+ *
+ *    Debug mode ESC_SENSOR holds the 8 raw slot values from the lowest slot
+ *    that answers, also when no full block is found. ESC_SENSOR_DATA[6]
+ *    holds the start slot (-1 when none).
  *
  */
 
@@ -3903,11 +3904,10 @@ static void sbus2DecodeEsc(timeUs_t currentTimeUs)
     if (seen == 0)
         return;
 
-    const int start = sbus2EscFindBlock(seen, slots);
+    const int start = sbus2EscFindBlock(seen);
 
     // raw slots, also when the block is incomplete
-    const int debugStart = (start >= 0) ? start :
-        MIN((int)__builtin_ctz(seen), SBUS2_SLOT_COUNT_TOTAL - SBUS2_ESC_SLOTS);
+    const int debugStart = MIN((int)__builtin_ctz(seen), SBUS2_SLOT_COUNT_TOTAL - SBUS2_ESC_SLOTS);
 
     for (int i = 0; i < SBUS2_ESC_SLOTS; i++) {
         DEBUG(ESC_SENSOR, i, slots[debugStart + i]);
@@ -3927,16 +3927,14 @@ static void sbus2DecodeEsc(timeUs_t currentTimeUs)
 
     escSensorData[0].age = 0;
     escSensorData[0].erpm = esc.rpm;
-    escSensorData[0].pwm = esc.pwm;
+    escSensorData[0].throttle = esc.throttle;
     escSensorData[0].voltage = applyVoltageCorrection(esc.voltage);
     escSensorData[0].current = applyCurrentCorrection(esc.current);
     escSensorData[0].consumption = applyConsumptionCorrection(esc.consumption);
     escSensorData[0].temperature = esc.temperature;
-    escSensorData[0].temperature2 = esc.temperature2;
-    escSensorData[0].bec_current = esc.becCurrent;
 
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_RPM, esc.rpm);
-    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_PWM, esc.pwm);
+    DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_PWM, esc.throttle);
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_TEMP, esc.temperature);
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_VOLTAGE, esc.voltage);
     DEBUG(ESC_SENSOR_DATA, DEBUG_DATA_CURRENT, esc.current);

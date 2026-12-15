@@ -29,17 +29,19 @@
  *    bits 7..5 (as sbus2SlotIds[] in telemetry/sbus2.c)
  *  - Slot value: data[0] << 8 | data[1]
  *
- * ESC sensor block, 8 slots, Kontronik / Scorpion layout (as
- * send_scorpion_kontronik() in telemetry/sbus2_sensors.c):
+ * ESC sensor block of the Futaba SBM-2, 8 slots, Big-Endian. Taken from a
+ * bench log (MC-9200H/A, 6S pack measured at 22.7V); the first slots follow
+ * the Futaba current sensor (send_s1678_current() in
+ * telemetry/sbus2_sensors.c) and temperature sensor (send_temp125()):
  *
- *      +0:     Voltage (0.01V, bit 15 set)
- *      +1:     Consumption (mAh)
- *      +2:     RPM / 6
- *      +3:     Current (0.01A)
- *      +4:     Temperature (°C)
- *      +5:     BEC temperature (°C)
- *      +6:     BEC current (0.01A)
- *      +7:     PWM (%)
+ *      +0:     Current (0.01A, bits 14..15 are flags)
+ *      +1:     Voltage (0.01V)
+ *      +2:     Consumption (mAh)
+ *      +3:     RPM
+ *      +4:     Temperature (°C, bit 14 set)
+ *      +5:     - (0x00FF)
+ *      +6:     Throttle (%)
+ *      +7:     - (0)
  */
 
 #define SBUS2_PAGE_COUNT            4
@@ -47,18 +49,13 @@
 #define SBUS2_SLOT_COUNT_TOTAL      (SBUS2_PAGE_COUNT * SBUS2_SLOTS_PER_PAGE)
 #define SBUS2_ESC_SLOTS             8
 
-// Voltage slot marker
-#define SBUS2_ESC_VOLTAGE_FLAG      0x8000
-
 typedef struct {
     uint32_t    voltage;        // mV
     uint32_t    current;        // mA
     uint32_t    consumption;    // mAh
     uint32_t    rpm;            // RPM
     int16_t     temperature;    // 0.1°C
-    int16_t     temperature2;   // 0.1°C
-    uint32_t    becCurrent;     // mA
-    uint16_t    pwm;            // 0.1%
+    uint16_t    throttle;       // 0.1%
 } sbus2EscValues_t;
 
 // Slot number from a slot id, or -1
@@ -75,7 +72,7 @@ static inline int sbus2SlotNumber(uint8_t id)
 }
 
 // First slot of the ESC block among the slots seen, or -1
-int sbus2EscFindBlock(uint32_t seen, const uint16_t *slots);
+int sbus2EscFindBlock(uint32_t seen);
 
 // Decode the 8 slots of an ESC block
 void sbus2EscDecode(const uint16_t *block, sbus2EscValues_t *values);

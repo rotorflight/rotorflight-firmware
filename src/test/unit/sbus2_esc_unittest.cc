@@ -37,17 +37,18 @@ static uint32_t slotMask(unsigned start, unsigned count)
     return ((1ULL << count) - 1) << start;
 }
 
-// A Kontronik / Scorpion block as send_scorpion_kontronik() sends it
+// SBM-2 slots from a bench log: MC-9200H/A, 6S pack measured at 22.7V,
+// motor at 37% throttle
 static void putEscBlock(uint16_t *slots, unsigned start)
 {
-    slots[start + 0] = 4110 | 0x8000;   // 41.10V
-    slots[start + 1] = 1330;            // 1330mAh
-    slots[start + 2] = 2250 / 6;        // 2250 RPM
-    slots[start + 3] = 13310;           // 133.10A
-    slots[start + 4] = 41;              // 41°C
-    slots[start + 5] = 21;              // 21°C
-    slots[start + 6] = 650;             // 6.50A
-    slots[start + 7] = 87;              // 87%
+    slots[start + 0] = 380;             // 3.80A
+    slots[start + 1] = 2260;            // 22.60V
+    slots[start + 2] = 25;              // 25mAh
+    slots[start + 3] = 11008;           // 11008 RPM
+    slots[start + 4] = 0x4020;          // 32°C
+    slots[start + 5] = 0x00FF;
+    slots[start + 6] = 37;              // 37%
+    slots[start + 7] = 0;
 }
 
 TEST(Sbus2EscTest, SlotNumberMatchesSlotIds)
@@ -66,7 +67,7 @@ TEST(Sbus2EscTest, SlotNumberRejectsOtherBytes)
     }
 }
 
-TEST(Sbus2EscTest, DecodeKontronikBlock)
+TEST(Sbus2EscTest, DecodeSbm2Block)
 {
     uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
     sbus2EscValues_t esc;
@@ -74,115 +75,85 @@ TEST(Sbus2EscTest, DecodeKontronikBlock)
     putEscBlock(slots, 8);
     sbus2EscDecode(&slots[8], &esc);
 
-    EXPECT_EQ(41100u, esc.voltage);
-    EXPECT_EQ(1330u, esc.consumption);
-    EXPECT_EQ(2250u, esc.rpm);
-    EXPECT_EQ(133100u, esc.current);
-    EXPECT_EQ(410, esc.temperature);
-    EXPECT_EQ(210, esc.temperature2);
-    EXPECT_EQ(6500u, esc.becCurrent);
-    EXPECT_EQ(870, esc.pwm);
+    EXPECT_EQ(3800u, esc.current);
+    EXPECT_EQ(22600u, esc.voltage);
+    EXPECT_EQ(25u, esc.consumption);
+    EXPECT_EQ(11008u, esc.rpm);
+    EXPECT_EQ(320, esc.temperature);
+    EXPECT_EQ(370, esc.throttle);
 }
 
-TEST(Sbus2EscTest, DecodeNegativeTemperature)
+// The current sensor format sets bit 14 as a flag
+TEST(Sbus2EscTest, DecodeCurrentIgnoresFlags)
 {
     uint16_t block[SBUS2_ESC_SLOTS] = {};
     sbus2EscValues_t esc;
 
-    block[4] = (uint16_t)-5;
-    block[5] = (uint16_t)-12;
+    block[0] = 0x4000 | 1234;
     sbus2EscDecode(block, &esc);
 
-    EXPECT_EQ(-50, esc.temperature);
-    EXPECT_EQ(-120, esc.temperature2);
+    EXPECT_EQ(12340u, esc.current);
 }
 
-// A voltage-like value in a temperature slot: 3311 (and 3311 with bit 15)
-// came out as -3242°C in a log, the *10 wrapping the int16
+TEST(Sbus2EscTest, DecodeTemperature)
+{
+    uint16_t block[SBUS2_ESC_SLOTS] = {};
+    sbus2EscValues_t esc;
+
+    block[4] = 0x4000 | 31;
+    sbus2EscDecode(block, &esc);
+    EXPECT_EQ(310, esc.temperature);
+
+    block[4] = 0;
+    sbus2EscDecode(block, &esc);
+    EXPECT_EQ(0, esc.temperature);
+
+    // negative, two's complement
+    block[4] = (uint16_t)(-5 | 0x4000);
+    sbus2EscDecode(block, &esc);
+    EXPECT_EQ(-50, esc.temperature);
+}
+
 TEST(Sbus2EscTest, DecodeTemperatureDoesNotWrap)
 {
     uint16_t block[SBUS2_ESC_SLOTS] = {};
     sbus2EscValues_t esc;
 
-    block[4] = 3311;
-    block[5] = 3311 | 0x8000;
+    block[4] = 0x3FFF;
     sbus2EscDecode(block, &esc);
 
     EXPECT_EQ(32760, esc.temperature);
-    EXPECT_EQ(-32760, esc.temperature2);
 }
 
 TEST(Sbus2EscTest, FindBlockNothingSeen)
 {
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-    EXPECT_EQ(-1, sbus2EscFindBlock(0, slots));
+    EXPECT_EQ(-1, sbus2EscFindBlock(0));
     // slot 0 is the receiver's own
-    EXPECT_EQ(-1, sbus2EscFindBlock(1, slots));
+    EXPECT_EQ(-1, sbus2EscFindBlock(1));
 }
 
 TEST(Sbus2EscTest, FindBlockAtEachStart)
 {
     for (unsigned start = 1; start + SBUS2_ESC_SLOTS <= SBUS2_SLOT_COUNT_TOTAL; start++) {
-        uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-        putEscBlock(slots, start);
-        EXPECT_EQ((int)start, sbus2EscFindBlock(slotMask(start, SBUS2_ESC_SLOTS), slots));
+        EXPECT_EQ((int)start, sbus2EscFindBlock(slotMask(start, SBUS2_ESC_SLOTS)));
     }
 }
 
 TEST(Sbus2EscTest, FindBlockIgnoresSlotZero)
 {
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-    putEscBlock(slots, 8);
-    slots[0] = 0x8000 | 500;
-
-    EXPECT_EQ(8, sbus2EscFindBlock(slotMask(0, 1) | slotMask(8, SBUS2_ESC_SLOTS), slots));
-}
-
-TEST(Sbus2EscTest, FindBlockByVoltageSlotAboveOtherSlots)
-{
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-    // other answering slots below the block
-    slots[4] = 100;
-    slots[5] = 200;
-    slots[6] = 300;
-    slots[7] = 400;
-    putEscBlock(slots, 8);
-
-    EXPECT_EQ(8, sbus2EscFindBlock(slotMask(4, 12), slots));
-}
-
-TEST(Sbus2EscTest, FindBlockWithoutVoltageSlotTakesLowest)
-{
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-    putEscBlock(slots, 12);
-    slots[12] &= ~0x8000;
-
-    EXPECT_EQ(12, sbus2EscFindBlock(slotMask(12, SBUS2_ESC_SLOTS), slots));
+    EXPECT_EQ(8, sbus2EscFindBlock(slotMask(0, 1) | slotMask(8, SBUS2_ESC_SLOTS)));
 }
 
 TEST(Sbus2EscTest, FindBlockIncomplete)
 {
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
-    putEscBlock(slots, 8);
-
     // slot 11 missing
     const uint32_t seen = slotMask(8, SBUS2_ESC_SLOTS) & ~slotMask(11, 1);
 
-    EXPECT_EQ(-1, sbus2EscFindBlock(seen, slots));
+    EXPECT_EQ(-1, sbus2EscFindBlock(seen));
 }
 
 TEST(Sbus2EscTest, FindBlockPastLastSlot)
 {
-    uint16_t slots[SBUS2_SLOT_COUNT_TOTAL] = {};
-
     // 7 slots from 25 up: no room for a block
-    slots[25] = 0x8000 | 4110;
-
-    EXPECT_EQ(-1, sbus2EscFindBlock(slotMask(25, 7), slots));
+    EXPECT_EQ(-1, sbus2EscFindBlock(slotMask(25, 7)));
 }

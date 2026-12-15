@@ -20,18 +20,7 @@
 
 #include "sbus2_esc.h"
 
-// All 8 slots from start seen
-static bool sbus2EscBlockSeen(uint32_t seen, unsigned start)
-{
-    if (start + SBUS2_ESC_SLOTS > SBUS2_SLOT_COUNT_TOTAL)
-        return false;
-
-    const uint32_t mask = ((1U << SBUS2_ESC_SLOTS) - 1) << start;
-
-    return (seen & mask) == mask;
-}
-
-int sbus2EscFindBlock(uint32_t seen, const uint16_t *slots)
+int sbus2EscFindBlock(uint32_t seen)
 {
     // slot 0 is the receiver's own
     seen &= ~1U;
@@ -39,23 +28,23 @@ int sbus2EscFindBlock(uint32_t seen, const uint16_t *slots)
     if (seen == 0)
         return -1;
 
-    // The block starts with its voltage slot, the one with bit 15 set.
-    // Nothing else in the block sets it (it would take 327A or 196k RPM).
-    for (unsigned start = 1; start + SBUS2_ESC_SLOTS <= SBUS2_SLOT_COUNT_TOTAL; start++) {
-        if ((slots[start] & SBUS2_ESC_VOLTAGE_FLAG) && sbus2EscBlockSeen(seen, start))
-            return start;
-    }
-
-    // No voltage slot: the lowest slot that answers
+    // the lowest slot that answers
     const unsigned start = __builtin_ctz(seen);
 
-    return sbus2EscBlockSeen(seen, start) ? (int)start : -1;
+    if (start + SBUS2_ESC_SLOTS > SBUS2_SLOT_COUNT_TOTAL)
+        return -1;
+
+    const uint32_t mask = ((1U << SBUS2_ESC_SLOTS) - 1) << start;
+
+    // all 8 slots of the block
+    return ((seen & mask) == mask) ? (int)start : -1;
 }
 
-// °C to 0.1°C, kept inside int16
+// Temperature sensor value (°C, bit 14 set; negative in two's complement)
+// to 0.1°C, kept inside int16
 static int16_t sbus2EscTemperature(uint16_t value)
 {
-    const int32_t temp = (int16_t)value;
+    const int32_t temp = (value & 0x8000) ? (int16_t)value : (value & 0x3FFF);
 
     if (temp > INT16_MAX / 10)
         return INT16_MAX / 10 * 10;
@@ -67,12 +56,10 @@ static int16_t sbus2EscTemperature(uint16_t value)
 
 void sbus2EscDecode(const uint16_t *block, sbus2EscValues_t *values)
 {
-    values->voltage = (block[0] & ~SBUS2_ESC_VOLTAGE_FLAG) * 10U;
-    values->consumption = block[1];
-    values->rpm = block[2] * 6U;
-    values->current = block[3] * 10U;
+    values->current = (block[0] & 0x3FFF) * 10U;
+    values->voltage = (block[1] & 0x7FFF) * 10U;
+    values->consumption = block[2];
+    values->rpm = block[3];
     values->temperature = sbus2EscTemperature(block[4]);
-    values->temperature2 = sbus2EscTemperature(block[5]);
-    values->becCurrent = block[6] * 10U;
-    values->pwm = block[7] * 10U;
+    values->throttle = block[6] * 10U;
 }
