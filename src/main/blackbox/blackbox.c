@@ -364,6 +364,9 @@ typedef enum BlackboxState {
 } BlackboxState;
 
 
+// Servo fields in the log header: S1-S8
+#define BLACKBOX_SERVO_FIELDS 8
+
 typedef struct blackboxMainState_s {
     uint32_t time;
 
@@ -426,7 +429,7 @@ typedef struct blackboxMainState_s {
     govLogData_t governor;
 
     int16_t motor[MAX_SUPPORTED_MOTORS];
-    int16_t servo[MAX_SUPPORTED_SERVOS];
+    int16_t servo[BLACKBOX_SERVO_FIELDS];
 
     int32_t debug[DEBUG_VALUE_COUNT];
 
@@ -453,6 +456,9 @@ extern boxBitmask_t rcModeActivationMask;
 static BlackboxState blackboxState = BLACKBOX_STATE_DISABLED;
 
 static bool blackboxStarted = false;
+
+// Servos logged in this log, S1 up to this (see blackboxStart())
+static uint8_t blackboxServoCount = 0;
 
 static uint32_t blackboxLastArmingBeep = 0;
 static uint32_t blackboxLastFlightModeFlags = 0; // New event tracking of flight modes
@@ -620,21 +626,21 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition)
         return (getMotorCount() >= 4) && isFieldEnabled(FIELD_SELECT(MOTOR));
 
     case CONDITION(SERVO_1):
-        return (getServoCount() >= 1) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 1) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_2):
-        return (getServoCount() >= 2) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 2) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_3):
-        return (getServoCount() >= 3) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 3) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_4):
-        return (getServoCount() >= 4) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 4) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_5):
-        return (getServoCount() >= 5) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 5) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_6):
-        return (getServoCount() >= 6) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 6) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_7):
-        return (getServoCount() >= 7) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 7) && isFieldEnabled(FIELD_SELECT(SERVO));
     case CONDITION(SERVO_8):
-        return (getServoCount() >= 8) && isFieldEnabled(FIELD_SELECT(SERVO));
+        return (blackboxServoCount >= 8) && isFieldEnabled(FIELD_SELECT(SERVO));
 
     case CONDITION(RSSI):
         return isRssiConfigured() && isFieldEnabled(FIELD_SELECT(RSSI));
@@ -719,7 +725,7 @@ static void writeIntraframe(void)
     blackboxMainState_t *blackboxCurrent = blackboxHistory[0];
 
     const int motorCount = getMotorCount();
-    const int servoCount = getServoCount();
+    const int servoCount = blackboxServoCount;
 
     blackboxWrite('I');
 
@@ -897,7 +903,7 @@ static void writeInterframe(void)
     blackboxMainState_t *blackboxPrev = blackboxHistory[1];
 
     const int motorCount = getMotorCount();
-    const int servoCount = getServoCount();
+    const int servoCount = blackboxServoCount;
 
     int32_t deltas[8];
 
@@ -1179,6 +1185,12 @@ static void blackboxStart(void)
 
     blackboxStarted = true;
 
+#ifdef USE_SERVOS
+    // The header has fields for S1-S8. The count is fixed for the whole log: it can change
+    // while running (bus channel count), and every frame must match the header.
+    blackboxServoCount = MIN(getServoCount(), BLACKBOX_SERVO_FIELDS);
+#endif
+
     memset(&gpsHistory, 0, sizeof(gpsHistory));
 
     blackboxHistory[0] = &blackboxHistoryRing[0];
@@ -1411,7 +1423,7 @@ static void loadMainState(timeUs_t currentTimeUs)
         blackboxCurrent->motor[i] = getMotorOutput(i);
     }
 
-    for (int i = 0; i < getServoCount(); i++) {
+    for (int i = 0; i < blackboxServoCount; i++) {
         blackboxCurrent->servo[i] = getServoOutput(i);
     }
 

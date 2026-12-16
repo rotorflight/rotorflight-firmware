@@ -7,6 +7,7 @@ the APIs or flight performance.
 
 ## Features
 
+- PWM and bus servos unified: servo N drives PWM output N (where the board has a pin) and channel N of the SBUS / F.Bus outputs, through the same servo processing (center, scale, limits, reverse, speed, geometry correction, override). Up to 24 servos. The bus channel count is set with `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 12, 16, 24; F.Bus now also sends 8- and 24-channel frames, 12 sends the 16-channel frame with CH13-16 at center). With 16 channels, servos 17-18 are the two digital channels. `MIXER_RULE_COUNT` raised from 32 to 48
 - FBUS and F.Port2 speed detected: `serialrx_provider` `FBUS` and `FPORT2` both find the receiver's speed (460800 or 115200) and keep it once good frames arrive
 - FBUS/S.Port sensor readings over MSP: new read-only `MSP2_GET_FBUS_SENSORS_STATUS` (0x5F15) returns the latest decoded GPS, current (FAS), cells (FLVSS), ESC/RPM sensor and XACT servo values; each block starts with a flags byte, 0 meaning nothing fresh in the last second
 - F.Bus master speed selectable in the CLI: `fbus_master_baud_fast` (default `ON`, 460800); `OFF` runs at 115200 with the frame rate capped at 150 Hz (`PG_DRIVER_FBUS_MASTER_CONFIG` version bumped)
@@ -35,10 +36,21 @@ the APIs or flight performance.
 - FBUS/S.Port current sensor accumulates consumed capacity (#513)
 - Bus servo speed limit uses the real frame time; SBUS and F.Bus keep separate state (#515)
 - `MSP_COPY_PROFILE` reloads the correct rate profile (#520)
+- F.Bus/F.Port 2 receiver: a frame ends after a gap of 120 µs or three byte times, whichever is longer (260 µs at 115200, where one byte already takes 87 µs), and a downlink frame sent on its own after a pause is accepted. Both only accept more; meant for third-party receivers (#311, not yet confirmed on hardware)
 - `position_alt_source = DEFAULT` uses the GPS altitude: GPS-only boards no longer report an altitude of 0, and the armed baro drift correction against the GPS runs (#548)
 - CRSF custom telemetry `GPS_ALTITUDE` (0x1126) is sent in decimetres instead of centimetres (still S16), so it no longer stops at 327.67 m MSL; the range is now ±3276.7 m. Decoders must divide by 10 instead of 100 (#549)
 
 ## Flight Performance
+
+**Check bus servo setups after updating.** Servo N is now PWM output N
+and bus channel N; before, bus channels 1-18 were servos 9-26. Servo
+settings are reset to defaults (`PG_SERVO_PARAMS` v2), and so are the SBUS
+and F.Bus output settings (`PG_DRIVER_SBUS_OUT_CONFIG` v3,
+`PG_DRIVER_FBUS_MASTER_CONFIG` v7). Bus channels that were set to pass an RC
+channel through (`bus_servo_source_type = RX`) need a mixer rule with that RC
+channel as input. Mixer rules and servo pins are kept. A servo only on a bus
+is limited to 880-2159us; a servo with a pin keeps the PWM range, also when a
+bus sends it too.
 
 Horizon mode uses a per-axis cubic leveling curve, ramps in over 500ms
 on activation, and has its own `horizon_angle_limit` (#479).
@@ -57,6 +69,22 @@ on 4.6 will see a much lower throttle and headspeed than before: re-check the
 throttle curve and headspeed before the first flight (#567).
 
 ## MSP Changes
+
+### MSP_STATUS / MSP_SERVO / MSP_SERVO_CONFIGURATIONS / MSP_SET_SERVO_CONFIGURATION
+
+- plain servo indices: servo N is PWM output N and bus channel N. The servo count in `MSP_STATUS` and
+  `MSP_SERVO_CONFIGURATIONS` is the larger of the PWM servos and the servos the bus outputs send (before:
+  PWM servos + 18). `MSP_SERVO` sends all 24 outputs. `MSP_SET_SERVO_CONFIGURATION` takes any index below 24
+
+### MSP_MIXER_CONFIG / MSP_SET_MIXER_CONFIG
+
+- appended: `U8 sbus_out_channels`, `U8 fbus_master_channels` (8, 12, 16, 24; 0 when not built), `U8` servos
+  the bus outputs send, `U8` PWM servo count. The SET variant optionally takes the two channel counts; 0 or a
+  count the output does not offer keeps the current setting
+
+### MSP_BUS_SERVO_CONFIG / MSP_SET_BUS_SERVO_CONFIG / MSP_GET_BUS_SERVO_CONFIG
+
+- removed (152, 153, 157): there is no bus source type any more, see Flight Performance
 
 - API version 12.10 (#484)
 
@@ -79,6 +107,8 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_FBUS_MASTER_CONFIG / MSP2_SET_FBUS_MASTER_CONFIG
 
 - new commands (0x5F09, 0x5F0A) to get/set forwarded sensors; applied without reboot (#482)
+- payload version 2 appends `U8 pinSwap, U8 inverted` (the `fbus_master_pinswap` / `fbus_master_inverted`
+  settings). The set reads them only when sent; they apply when the port opens, after a reboot
 
 ### MSP2_GET_TUNE_ADVISOR / MSP2_CLEAR_TUNE_ADVISOR
 
@@ -122,6 +152,11 @@ except the firmware version is unanswered, and the next request retries the read
 Returns: U8 ready, U8 conflict, U8 duplicateAppId, U8 physicalId, U8 appIdOffset, U8 firmwareVersion,
 U16 dataRate, U8 range, U8 direction, U8 pulseType, U8 channel, S8 center, U8 holdingStrength,
 U8 operationSmoothing, U8 deadband, U8 hasExtendedParams, U8 workingMode, U16 maxAngle.
+Appended: `U8 saveState` and `U8 failedField` of the last save (#623). Only the most recent save on the bus is
+kept: it is reported for the servo it was for, and every other servo reads 0, also one saved before it.
+`saveState`: 0 none, 1 writing, 2 verifying, 3 ok, 4 failed. `failedField` (only with 4): the first field that
+read back different, 0xFF when the servo did not answer, or the App ID field (0x01) when a servo with the new
+App ID was found during the save, which then stops before the address writes.
 
 ### MSP_SET_XACT_PARAMS
 
@@ -131,11 +166,14 @@ U16 dataRate, U8 range, U8 direction, U8 pulseType, U8 channel, S8 center, U8 ho
 U8 operationSmoothing, U8 deadband, U8 workingMode, U16 maxAngle.
 Returns an error if F.Bus master is not enabled, the system is armed, the servo is unknown, its
 parameters have not been read yet, physicalId is above 26 or appIdOffset above 15, another servo
-shares its App ID (unless the write changes it to an unused one), or earlier saves are still being sent. Succeeds without writing if no field
+shares its App ID, the new App ID is one another servo has, or earlier saves are still being sent. Succeeds without writing if no field
 differs from the last read. No XACT traffic is sent while armed.
 
 ## CLI Changes
 
+- removed `bus_servo_source_type`; RC passthrough on a bus channel is a mixer rule
+- added `sbus_out_channels` (8, 12, 16) and `fbus_master_channels` (8, 12, 16, 24)
+- `servo`, `servo status` and `servo override` list servos 1-N without a PWM/bus split; `resource SERVO` covers 1-8
 - added `srxl2esc_motor2_channel`: SRXL2 channel carrying motor 2 for dual-motor Smart ESCs, 0 = off, 2..32 (#537)
 - added `airborne_mode`, `airborne_gyro_threshold`, `airborne_acc_threshold` (#480)
 - added `horizon_angle_limit` (#479)

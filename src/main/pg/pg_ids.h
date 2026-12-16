@@ -163,7 +163,7 @@
 #define PG_GENERIC_MIXER_INPUTS      1004
 #define PG_DRIVER_SBUS_OUT_CONFIG    1005
 #define PG_DRIVER_FBUS_MASTER_CONFIG 1006
-#define PG_BUS_SERVO_CONFIG          1007
+//#define PG_BUS_SERVO_CONFIG        1007  // retired with the bus servo source setting, do not reuse
 #define PG_DRIVER_SPORT_MASTER_CONFIG 1008
 #define PG_SRXL2_ESC_CONFIG          1009
 #define PG_DRIVER_CRSF_SENSORS_CONFIG 1010

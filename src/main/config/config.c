@@ -78,6 +78,7 @@
 #include "pg/beeper_dev.h"
 #include "pg/displayport_profiles.h"
 #include "pg/esc_sensor.h"
+#include "pg/fbus_master.h"
 #include "pg/gyrodev.h"
 #include "pg/motor.h"
 #include "pg/pg.h"
@@ -104,6 +105,7 @@
 #include "config.h"
 
 #include "drivers/dshot.h"
+#include "drivers/fbus_sensor.h"
 
 static bool configIsDirty; /* someone indicated that the config is modified and it is not yet saved */
 
@@ -622,6 +624,11 @@ static void validateAndFixConfig(void)
 #if defined(TARGET_VALIDATECONFIG)
     // This should be done at the end of the validation
     targetValidateConfiguration();
+#endif
+
+#ifdef USE_FBUS_MASTER
+    // A forwarded sensor on one of the FC's own IDs (0x0D, 0x1B) is never answered for
+    fbusSensorFixForwardedIds(fbusMasterConfigMutable()->forwardedSensors, FBUS_MASTER_MAX_FORWARDED_SENSORS);
 #endif
 
     validateAndFixPositionConfig();

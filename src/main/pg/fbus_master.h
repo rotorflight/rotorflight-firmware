@@ -21,13 +21,13 @@
 #include "pg/pg.h"
 #include "pg/bus_servo.h"
 
-#define FBUS_MASTER_CHANNELS 16
+// Channels in a 16-channel frame (CH1-16 analog, CH17-18 digital in the
+// flags byte) and in a 24-channel frame (CH1-24 analog)
+#define FBUS_MASTER_CHANNELS_16_COUNT 18
+#define FBUS_MASTER_CHANNELS_24_COUNT 24
 
-#define FBUS_MIN 192
-#define FBUS_MAX 1792
+STATIC_ASSERT(BUS_SERVO_CHANNELS >= FBUS_MASTER_CHANNELS_24_COUNT, fbus_master_channels_exceed_bus_servos);
 
-// Backward compatibility aliases
-typedef busServoSourceType_e fbusMasterSourceType_e;
 
 #define FBUS_MASTER_MAX_FORWARDED_SENSORS 8
 
@@ -57,6 +57,11 @@ typedef struct fbusMasterConfig_s {
     uint8_t forwardedSensors[FBUS_MASTER_MAX_FORWARDED_SENSORS];
     // ON = 460800 baud (FBUS), OFF = 115200 baud (F.Port2 speed)
     uint8_t baudFast;
+
+    // Channel count, busOutChannels_e (pg/bus_servo.h): 8, 16 or 24. 8 sends the
+    // 8-channel frame, 16 the 16-channel frame with the digital channels
+    // (CH17-18, S17-18), 24 the 24-channel frame.
+    uint8_t channels;
 
 } fbusMasterConfig_t;
 

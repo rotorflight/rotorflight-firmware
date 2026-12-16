@@ -52,7 +52,14 @@
 #include "rx/rx.h"
 
 
-static FAST_DATA_ZERO_INIT uint8_t      servoCount;
+// Servo N is PWM output N if the board has a pin for it, and bus channel N if
+// a bus output sends it. servoCount covers both, so every servo in use goes
+// through servoUpdate().
+static FAST_DATA_ZERO_INIT uint8_t      servoCount;         // the larger of the two below
+static FAST_DATA_ZERO_INIT uint8_t      servoPwmCount;      // up to the last PWM output with a pin
+static FAST_DATA_ZERO_INIT uint8_t      servoBusCount;      // servos the bus outputs send
+static FAST_DATA_ZERO_INIT uint8_t      servoCountRefresh;  // updates left until the count is worked out again
+static FAST_DATA_ZERO_INIT uint32_t     servoPwmMask;       // servos with a PWM pin
 
 static FAST_DATA_ZERO_INIT float        servoInput[MAX_SUPPORTED_SERVOS];
 static FAST_DATA_ZERO_INIT float        servoOutput[MAX_SUPPORTED_SERVOS];
@@ -60,30 +67,89 @@ static FAST_DATA_ZERO_INIT float        servoResolution[MAX_SUPPORTED_SERVOS];
 
 static FAST_DATA_ZERO_INIT int16_t      servoOverride[MAX_SUPPORTED_SERVOS];
 
-static FAST_DATA_ZERO_INIT timerChannel_t servoChannel[MAX_SUPPORTED_SERVOS];
+static FAST_DATA_ZERO_INIT timerChannel_t servoChannel[MAX_SUPPORTED_PWM_SERVOS];
 
 static FAST_DATA_ZERO_INIT bool         servoInputSet[MAX_SUPPORTED_SERVOS];
 
+
+// Every servo has one list whether it is on a PWM output, a bus or both
+STATIC_ASSERT(MAX_SUPPORTED_SERVOS >= MAX_SUPPORTED_PWM_SERVOS, servo_list_shorter_than_pwm_outputs);
+STATIC_ASSERT(MAX_SUPPORTED_PWM_SERVOS <= 32, servo_pwm_mask_too_small);
 
 uint8_t getServoCount(void)
 {
     return servoCount;
 }
 
+uint8_t getPwmServoCount(void)
+{
+    return servoPwmCount;
+}
+
+/*
+ * The bus channel counts can change while running (MSP), so the count is
+ * worked out again every 256 updates rather than on every one (it searches the
+ * serial port configuration), and at once when MSP changes them.
+ */
+void servoUpdateCount(void)
+{
+    servoBusCount = getBusServoCount();
+    servoCount = MAX(servoPwmCount, servoBusCount);
+}
+
+bool isBusServo(uint8_t servo)
+{
+    return servo < servoBusCount;
+}
+
+bool hasServoPwmOutput(uint8_t servo)
+{
+    return servo < MAX_SUPPORTED_PWM_SERVOS && (servoPwmMask & BIT(servo));
+}
+
+// A servo with a pin keeps the PWM range when a bus sends it too, so a 760us
+// servo on a pin is not cut off at 880us by an SBUS output on the side.
+static bool servoHasBusRange(uint8_t servo)
+{
+    return isBusServo(servo) && !hasServoPwmOutput(servo);
+}
+
+int servoSignalMin(uint8_t servo)
+{
+    return servoHasBusRange(servo) ? BUS_SERVO_MIN_SIGNAL : PWM_SERVO_PULSE_MIN;
+}
+
+int servoSignalMax(uint8_t servo)
+{
+    return servoHasBusRange(servo) ? BUS_SERVO_MAX_SIGNAL : PWM_SERVO_PULSE_MAX;
+}
+
+int servoTravelMin(uint8_t servo)
+{
+    const servoParam_t *param = servoParams(servo);
+    return MAX(param->min, servoSignalMin(servo) - param->mid);
+}
+
+int servoTravelMax(uint8_t servo)
+{
+    const servoParam_t *param = servoParams(servo);
+    return MIN(param->max, servoSignalMax(servo) - param->mid);
+}
+
 uint16_t getServoOutput(uint8_t servo)
 {
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-    // Check if this is a bus servo (SBUS/FBUS)
-    if (servo >= BUS_SERVO_OFFSET && servo < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS) {
-        const uint8_t busServoIndex = servo - BUS_SERVO_OFFSET;
-        return getBusServoOutput(busServoIndex);
-    }
-#endif
-    // PWM servo
     if (servo >= MAX_SUPPORTED_SERVOS) {
         return 0;
     }
     return lrintf(servoOutput[servo]);
+}
+
+float getServoOutputFloat(uint8_t servo)
+{
+    if (servo >= MAX_SUPPORTED_SERVOS) {
+        return 0;
+    }
+    return servoOutput[servo];
 }
 
 // Lapse time of an override set with a timeout (MSP_SET_SERVO_OVERRIDE with the
@@ -248,7 +314,7 @@ tailOutputResult_e setTailOutput(tailOutput_e output)
             return TAIL_OUTPUT_ERR_NO_MAIN_MOTOR;
         if (!timer)
             return TAIL_OUTPUT_ERR_NO_TIMER;
-        if (timerSharedWith(timer, servoConfig()->ioTags, MAX_SUPPORTED_SERVOS, TAIL_SERVO_INDEX))
+        if (timerSharedWith(timer, servoConfig()->ioTags, MAX_SUPPORTED_PWM_SERVOS, TAIL_SERVO_INDEX))
             return TAIL_OUTPUT_ERR_TIMER_SHARED;
 
         const tailOutputResult_e dma = checkTailPinDshotDma(timer);
@@ -287,31 +353,22 @@ void validateAndFixServoConfig(void)
 {
     for (int i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
         volatile servoParam_t *servo = servoParamsMutable(i);
-        const bool isBusServo = (i >= BUS_SERVO_OFFSET);
-        const uint16_t minSignal = isBusServo ? BUS_SERVO_MIN_SIGNAL : PWM_SERVO_PULSE_MIN;
-        const uint16_t maxSignal = isBusServo ? BUS_SERVO_MAX_SIGNAL : PWM_SERVO_PULSE_MAX;
-        
+
 #ifndef USE_SERVO_GEOMETRY_CORRECTION
         servo->flags &= ~SERVO_FLAG_GEO_CORR;
 #endif
 
-        // Constrain midpoint to the valid signal range.
-        servo->mid = constrain(servo->mid, minSignal, maxSignal);
+        // The center may be anywhere a PWM output can go (760us servos too).
+        // On a bus the output is kept in the bus range when it is worked out.
+        servo->mid = constrain(servo->mid, PWM_SERVO_PULSE_MIN, PWM_SERVO_PULSE_MAX);
 
-        // Constrain travel to valid offset limits first.
+        // Constrain travel to valid offset limits. The signal range is not
+        // applied here: min/max keep what was set, and servoTravelMin/Max()
+        // limit them against the center and the servo's output when the
+        // output is worked out, so a servo moved to another output or a
+        // center moved back gets the full travel again.
         servo->min = constrain(servo->min, SERVO_LIMIT_MIN, 0);
         servo->max = constrain(servo->max, 0, SERVO_LIMIT_MAX);
-
-        // Ensure the resulting absolute signal stays within allowed range.
-        const int16_t minAllowed = (int16_t)minSignal - (int16_t)servo->mid;
-        const int16_t maxAllowed = (int16_t)maxSignal - (int16_t)servo->mid;
-
-        if (servo->min < minAllowed) {
-            servo->min = minAllowed;
-        }
-        if (servo->max > maxAllowed) {
-            servo->max = maxAllowed;
-        }
     }
 }
 
@@ -327,14 +384,18 @@ void servoInit(void)
         servoOutput[index] = servoParams(index)->mid;
         servoOverride[index] = SERVO_OVERRIDE_OFF;
         servoOverrideTimed[index] = false;
+        // The speed limits start from the first mixer output
+        servoInput[index] = 0;
+        servoInputSet[index] = false;
     }
 
     // An output without a pin is skipped, not the end of the list: SERVO 4
     // is empty when its pin drives the tail motor, and servos 5 on must
     // still work. Its channel stays unset, so servoSetOutput() skips it.
-    servoCount = 0;
+    servoPwmCount = 0;
+    servoPwmMask = 0;
 
-    for (index = 0; index < MAX_SUPPORTED_SERVOS; index++)
+    for (index = 0; index < MAX_SUPPORTED_PWM_SERVOS; index++)
     {
         const ioTag_t tag = ioTags[index];
 
@@ -346,23 +407,26 @@ void servoInit(void)
         const IO_t io = IOGetByTag(tag);
 
         IOInit(io, OWNER_SERVO, RESOURCE_INDEX(index));
-#if defined(SIMULATOR_BUILD)
-        IOConfigGPIO(io, IOCFG_AF_PP);
-#else
+#if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(STM32G4)
         IOConfigGPIOAF(io, IOCFG_AF_PP, timer[index]->alternateFunction);
+#else
+        IOConfigGPIO(io, IOCFG_AF_PP);
 #endif
 
-        servoCount = index + 1;
+        servoPwmCount = index + 1;
+        servoPwmMask |= BIT(index);
     }
 
-    for (index = 0; index < servoCount; index++)
+    servoUpdateCount();
+
+    for (index = 0; index < servoPwmCount; index++)
     {
         if (!timer[index])
             continue;
 
         uint32_t update_rate = servoParams(index)->rate;
 
-        for (jndex = 0; jndex < servoCount; jndex++) {
+        for (jndex = 0; jndex < servoPwmCount; jndex++) {
             if (timer[jndex] && timer[index]->tim == timer[jndex]->tim) {
                 uint32_t maxpulse = servoParams(jndex)->mid + servoParams(jndex)->max;
                 uint32_t maxrate = MIN(servoParams(jndex)->rate, 950000 / maxpulse);  // 1000000 / (maxpulse +5%)
@@ -374,7 +438,7 @@ void servoInit(void)
         rates[index] = constrain(update_rate, SERVO_RATE_MIN, SERVO_RATE_MAX);
     }
 
-    for (index = 0; index < servoCount; index++)
+    for (index = 0; index < servoPwmCount; index++)
     {
         if (!timer[index])
             continue;
@@ -417,7 +481,7 @@ void servoInit(void)
 
 void servoShutdown(void)
 {
-    for (int index = 0; index < MAX_SUPPORTED_SERVOS; index++)
+    for (int index = 0; index < MAX_SUPPORTED_PWM_SERVOS; index++)
     {
         if (servoChannel[index].ccr) {
             *servoChannel[index].ccr = 0;
@@ -432,7 +496,7 @@ static inline void servoSetOutput(uint8_t index, float pos)
 {
     servoOutput[index] = pos;
 
-    if (servoChannel[index].ccr)
+    if (index < MAX_SUPPORTED_PWM_SERVOS && servoChannel[index].ccr)
         *servoChannel[index].ccr = lrintf(pos * servoResolution[index]);
 }
 
@@ -467,15 +531,17 @@ static inline float limitSpeed(float old, float new, float speed)
  }
 
 #ifdef USE_SERVO_GEOMETRY_CORRECTION
+// The servo arm lifts its link by sin(angle). For the link to follow the mixer linearly, the
+// arm turns asin(k·x)/k, where k is 50° in rad (1.0 == 50° of arm rotation). The slope at the
+// centre is 1: small and medium moves keep the calibrated gain, the correction only adds
+// rotation towards the ends. Beyond |k·x| = 1 the output stays at 90°.
+#define SERVO_GEOMETRY_K 0.8726646260f   // 50° in rad
+
 float geometryCorrection(float pos)
 {
-    // 1.0 == 50° without correction
-    float height = constrainf(pos * 0.7660444431f, -1, 1);
+    const float height = constrainf(pos * SERVO_GEOMETRY_K, -1, 1);
 
-    // Scale 50° in rad => 1.0
-    float rotation = asin_approx(height) * 1.14591559026f;
-
-    return rotation;
+    return asin_approx(height) / SERVO_GEOMETRY_K;
 }
 #endif
 
@@ -483,6 +549,9 @@ void servoUpdate(void)
 {
     float input[MAX_SUPPORTED_SERVOS];
     float cyclic_ratio = 1;
+
+    if (!servoCountRefresh--)
+        servoUpdateCount();
 
     for (int i = 0; i < servoCount; i++)
     {
@@ -526,8 +595,10 @@ void servoUpdate(void)
 
         float scale = (pos > 0) ? servo->rpos : servo->rneg;
 
-        pos = limitTravel(i, scale * pos, servo->min, servo->max);
-        pos = servo->mid + pos;
+        pos = limitTravel(i, scale * pos, servoTravelMin(i), servoTravelMax(i));
+
+        // A center outside the signal range leaves no travel to limit with
+        pos = constrainf(servo->mid + pos, servoSignalMin(i), servoSignalMax(i));
 
         servoSetOutput(i, pos);
     }

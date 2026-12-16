@@ -62,8 +62,8 @@
 #define FBUS_OTA_MAX_RESPONSE_TIME_US_DEFAULT 200
 #define FBUS_OTA_MIN_RESPONSE_DELAY_US_DEFAULT 50
 #define FBUS_MAX_TELEMETRY_AGE_MS 500
-#define FBUS_FC_COMMON_ID 0x1B
-#define FBUS_FC_MSP_ID 0x0D
+#define FBUS_FC_COMMON_ID FBUS_FC_COMMON_PHYSICAL_ID
+#define FBUS_FC_MSP_ID FBUS_FC_MSP_PHYSICAL_ID
 #define FPORT2_BAUDRATE 115200
 #define FBUS_BAUDRATE 460800
 // FBUS and F.Port2 are the same protocol at two speeds. The receiver streams
@@ -73,7 +73,12 @@
 #define FBUS_BAUD_LOCK_FRAMES 3         // good frames needed to keep a speed
 #define FBUS_BAUD_RELOCK_MS 1000        // no frames this long while disarmed: search again
 #define FBUS_PORT_OPTIONS (SERIAL_STOPBITS_1 | SERIAL_PARITY_NO)
+// Gap between two bytes that ends a frame: 120 µs, or three byte times when
+// that is longer. At 115200 one byte alone takes 87 µs, so 120 µs left a
+// receiver almost no slack between bytes (#311); 460800 keeps 120 µs.
 #define FBUS_RX_TIMEOUT 120 // µs
+#define FBUS_RX_TIMEOUT_BYTES 3
+#define FBUS_BITS_PER_BYTE 10   // start, 8 data, stop
 #define FBUS_CONTROL_FRAME_LENGTH_8CH 13
 #define FBUS_CONTROL_FRAME_LENGTH_16CH 24
 #define FBUS_CONTROL_FRAME_LENGTH_24CH 35
@@ -198,6 +203,30 @@ static volatile uint8_t rxBufferReadIndex = 0;
 static serialPort_t *fbusPort;
 
 static uint32_t fbusBaudRate;
+static volatile timeDelta_t fbusRxTimeoutUs = FBUS_RX_TIMEOUT;
+
+// Our own uplink frame (length byte 8, like a downlink) is on the wire for its
+// bytes plus the end-of-frame gap after the write. On a half-duplex line the
+// UART may hear it: a standalone downlink is not taken in that window, so an
+// echo of our reply can not pass for a new poll.
+#define FBUS_UPLINK_FRAME_BYTES (FBUS_UPLINK_FRAME_LENGTH + 2)    // length, payload, checksum
+static volatile timeUs_t uplinkWrittenUs = 0;
+static volatile timeDelta_t uplinkEchoWindowUs = 0;
+
+static void fbusSetBaudRate(uint32_t baudRate)
+{
+    fbusBaudRate = baudRate;
+    const timeDelta_t bytesUs = FBUS_RX_TIMEOUT_BYTES * FBUS_BITS_PER_BYTE * 1000000 / baudRate;
+    fbusRxTimeoutUs = MAX(FBUS_RX_TIMEOUT, bytesUs);
+    uplinkEchoWindowUs = FBUS_UPLINK_FRAME_BYTES * FBUS_BITS_PER_BYTE * 1000000 / baudRate + fbusRxTimeoutUs;
+}
+
+static bool inUplinkEchoWindow(timeUs_t currentTimeUs)
+{
+    // Unsigned elapsed time: cmpTimeUs() turns negative after ~35 minutes without an uplink,
+    // which would hold the window open for good
+    return uplinkWrittenUs && (timeUs_t)(currentTimeUs - uplinkWrittenUs) <= (timeUs_t)uplinkEchoWindowUs;
+}
 static bool fbusBaudLocked;
 static uint8_t fbusBaudGoodFrames;
 static timeUs_t fbusBaudLastEventUs;    // last speed switch or last good frame
@@ -282,7 +311,7 @@ static void fbusDataReceive(uint16_t byte, void *callback_data)
     clearToSend = false;
 #endif
 
-    if ((state != FS_CONTROL_FRAME_START) && (timeSincePreviousRxByte > FBUS_RX_TIMEOUT)) {
+    if ((state != FS_CONTROL_FRAME_START) && (timeSincePreviousRxByte > (timeUs_t)fbusRxTimeoutUs)) {
         state = FS_CONTROL_FRAME_START;
     }
 
@@ -297,6 +326,15 @@ static void fbusDataReceive(uint16_t byte, void *callback_data)
                 writeBuffer(byte);
                 controlFrameSize = byte + 4;
                 state = FS_CONTROL_FRAME_TYPE;
+            } else if (byte == FBUS_DOWNLINK_FRAME_LENGTH && !inUplinkEchoWindow(currentTimeUs)) {
+                // A downlink frame on its own, not right after a control
+                // frame: some receivers send them so (#311). The length is
+                // none of the control frames', and the checksum still has
+                // to pass. Not while our own uplink may echo back.
+                clearWriteBuffer();
+                writeBuffer(FT_DOWNLINK);
+                writeBuffer(byte);
+                state = FS_DOWNLINK_FRAME_DATA;
             }
             break;
 
@@ -351,6 +389,7 @@ static void fbusDataReceive(uint16_t byte, void *callback_data)
 #if defined(USE_TELEMETRY_SMARTPORT)
 static void writeUplinkFramePhyID(uint8_t phyID, const smartPortPayload_t *payload)
 {
+    uplinkWrittenUs = micros();
     serialWrite(fbusPort, FBUS_UPLINK_FRAME_LENGTH);
     serialWrite(fbusPort, phyID);
 
@@ -418,7 +457,7 @@ static void fbusBaudService(timeUs_t currentTimeUs)
         return;
     }
 
-    fbusBaudRate = (fbusBaudRate == FBUS_BAUDRATE) ? FPORT2_BAUDRATE : FBUS_BAUDRATE;
+    fbusSetBaudRate((fbusBaudRate == FBUS_BAUDRATE) ? FPORT2_BAUDRATE : FBUS_BAUDRATE);
     serialSetBaudRate(fbusPort, fbusBaudRate);
     fbusBaudGoodFrames = 0;
     fbusBaudLastEventUs = currentTimeUs;
@@ -846,7 +885,7 @@ bool fbusRxInit(const rxConfig_t *rxConfig, rxRuntimeState_t *rxRuntimeState, bo
     }
 
     // Start at the selected speed; fbusBaudService() finds the other if needed
-    fbusBaudRate = isFPORT2 ? FPORT2_BAUDRATE : FBUS_BAUDRATE;
+    fbusSetBaudRate(isFPORT2 ? FPORT2_BAUDRATE : FBUS_BAUDRATE);
     fbusBaudLocked = false;
     fbusBaudGoodFrames = 0;
     fbusBaudLastEventUs = micros();

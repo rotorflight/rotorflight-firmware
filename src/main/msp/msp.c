@@ -1127,14 +1127,9 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
             sbufWriteU8(dst, getMotorCount());
 #ifdef USE_SERVOS
-            // Check if bus servos are actually configured
-            if (hasBusServosConfigured()) {
-                // When bus servos are configured, report configured PWM servos + all bus servos
-                sbufWriteU8(dst, getServoCount() + BUS_SERVO_CHANNELS);
-            } else {
-                // When bus servos are not configured, only report PWM servos
-                sbufWriteU8(dst, getServoCount());
-            }
+            // Servo N drives PWM output N and bus channel N: the count is
+            // the larger of the two (API 12.11, before PWM + 18 bus servos)
+            sbufWriteU8(dst, getServoCount());
 #else
             sbufWriteU8(dst, 0);
 #endif
@@ -1213,77 +1208,24 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
 #ifdef USE_SERVOS
     case MSP_SERVO:
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, send configured PWM servo outputs + all bus servo outputs
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            
-            // Send configured PWM servo outputs (S1-Sn where n = getServoCount())
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
-            
-            // Send all bus servo outputs (S9-S26)
-            // Note: Unconfigured PWM servo outputs between pwmServoCount and BUS_SERVO_OFFSET are skipped
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
-        } else {
-            // When bus servos are not configured, send all servo outputs
-            for (int i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
-                sbufWriteU16(dst, getServoOutput(i));
-            }
+        // Plain indices: servo N is PWM output N and bus channel N (API 12.11)
+        for (int i = 0; i < MAX_SUPPORTED_SERVOS; i++) {
+            sbufWriteU16(dst, getServoOutput(i));
         }
         break;
 
     case MSP_SERVO_CONFIGURATIONS:
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, send configured PWM servos + all bus servos
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-            sbufWriteU8(dst, totalCount);
-
-            // Send configured PWM servos (S1-Sn where n = getServoCount())
-            for (int i = 0; i < pwmServoCount; i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
-
-            // Send all bus servos (S9-S26)
-            // Note: Unconfigured PWM servos between pwmServoCount and BUS_SERVO_OFFSET are skipped
-            for (int i = BUS_SERVO_OFFSET; i < BUS_SERVO_OFFSET + BUS_SERVO_CHANNELS; i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
-        } else {
-            // When bus servos are not configured, only send PWM servo configs
-            sbufWriteU8(dst, getServoCount());
-
-            for (int i = 0; i < getServoCount(); i++) {
-                sbufWriteU16(dst, servoParams(i)->mid);
-                sbufWriteU16(dst, servoParams(i)->min);
-                sbufWriteU16(dst, servoParams(i)->max);
-                sbufWriteU16(dst, servoParams(i)->rneg);
-                sbufWriteU16(dst, servoParams(i)->rpos);
-                sbufWriteU16(dst, servoParams(i)->rate);
-                sbufWriteU16(dst, servoParams(i)->speed);
-                sbufWriteU16(dst, servoParams(i)->flags);
-            }
+        // Plain indices, getServoCount() servos (API 12.11)
+        sbufWriteU8(dst, getServoCount());
+        for (int i = 0; i < getServoCount(); i++) {
+            sbufWriteU16(dst, servoParams(i)->mid);
+            sbufWriteU16(dst, servoParams(i)->min);
+            sbufWriteU16(dst, servoParams(i)->max);
+            sbufWriteU16(dst, servoParams(i)->rneg);
+            sbufWriteU16(dst, servoParams(i)->rpos);
+            sbufWriteU16(dst, servoParams(i)->rate);
+            sbufWriteU16(dst, servoParams(i)->speed);
+            sbufWriteU16(dst, servoParams(i)->flags);
         }
         break;
 
@@ -1576,10 +1518,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
 
 #ifdef USE_FBUS_MASTER
     case MSP2_GET_FBUS_MASTER_CONFIG: {
-        sbufWriteU8(dst, 1); // payload version -- only the forwarding slots so far
+        sbufWriteU8(dst, 2); // payload version: 1 forwarding slots, 2 + port wiring
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             sbufWriteU8(dst, fbusMasterConfig()->forwardedSensors[i]);
         }
+        sbufWriteU8(dst, fbusMasterConfig()->pinSwap);
+        sbufWriteU8(dst, fbusMasterConfig()->inverted);
         break;
     }
 #endif
@@ -1934,6 +1878,26 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, mixerConfig()->swash_geo_correction);
         sbufWriteS8(dst, mixerConfig()->collective_tilt_correction_pos);
         sbufWriteS8(dst, mixerConfig()->collective_tilt_correction_neg);
+        // API 12.11: bus output channel counts (8, 12, 16 or 24; 0 when not
+        // built), the servos the configured bus outputs send, and the PWM
+        // servo outputs (servos below this count have a pin)
+#ifdef USE_SBUS_OUTPUT
+        sbufWriteU8(dst, busOutChannelCount(sbusOutConfig()->channels));
+#else
+        sbufWriteU8(dst, 0);
+#endif
+#ifdef USE_FBUS_MASTER
+        sbufWriteU8(dst, busOutChannelCount(fbusMasterConfig()->channels));
+#else
+        sbufWriteU8(dst, 0);
+#endif
+#ifdef USE_SERVOS
+        sbufWriteU8(dst, getBusServoCount());
+        sbufWriteU8(dst, getPwmServoCount());
+#else
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+#endif
         break;
 
     case MSP_MIXER_INPUTS:
@@ -2112,14 +2076,6 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, ledStripConfigMutable()->ledstrip_race_color);
         sbufWriteU8(dst, ledStripConfigMutable()->ledstrip_visual_beeper);
         sbufWriteU8(dst, ledStripConfigMutable()->ledstrip_visual_beeper_color);
-        break;
-#endif
-
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-    case MSP_BUS_SERVO_CONFIG:
-        for (int i = 0; i < BUS_SERVO_CHANNELS; i++) {
-            sbufWriteU8(dst, busServoConfigMutable()->sourceType[i]);
-        }
         break;
 #endif
 
@@ -2626,23 +2582,6 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             serializeBoxReply(dst, page, &serializeBoxPermanentIdFn);
         }
         break;
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-    case MSP_GET_BUS_SERVO_CONFIG:
-        {
-            const int rem = sbufBytesRemaining(src);
-            if (rem != 1) {
-                return MSP_RESULT_ERROR;
-            }
-
-            const uint8_t index = sbufReadU8(src);
-            if (index >= BUS_SERVO_CHANNELS) {
-                return MSP_RESULT_ERROR;
-            }
-
-            sbufWriteU8(dst, busServoConfigMutable()->sourceType[index]);
-        }
-        break;
-#endif
 #ifdef USE_TUNE_ADVISOR
     case MSP2_GET_TUNE_ADVISOR: {
         // One axis per request (U8 axis: 0 roll, 1 pitch, 2 yaw). Payload version 3 packs each
@@ -2875,7 +2814,13 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
                 sbufInit(&packetOut.buf, dst->ptr, dst->end);
                 packetIn.cmd = newMSP;
                 mspFcProcessCommand(srcDesc, &packetIn, &packetOut, NULL);
-                uint8_t mspSize = sbufPtr(&packetOut.buf) - dst->ptr;
+                int mspSize = sbufPtr(&packetOut.buf) - dst->ptr;
+                // Each reply's length is one byte: a longer one (MSP_MIXER_RULES with 48
+                // rules is 336 bytes) ends the batch, as a reply that does not fit does.
+                // It can still be requested on its own.
+                if (mspSize > UINT8_MAX) {
+                    break;
+                }
                 mspSize++; // need to add length information for each MSP
                 bytesRemaining -= mspSize;
                 if (bytesRemaining >= 0) {
@@ -2979,16 +2924,19 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // Response format: ready, conflict, duplicateAppId, phyID, appIdOffset, firmwareVersion,
         //                  dataRate, range, direction, pulseType, channel, center(signed),
         //                  holdingStrength, operationSmoothing, deadband, hasExtendedParams,
-        //                  workingMode, maxAngle
+        //                  workingMode, maxAngle, saveState, saveFailedField
         // duplicateAppId is 1 if another discovered servo shares this one's App ID -- see
-        // fbusXactHasDuplicateAppId() in fbus_xact.h. Saving is refused while this is true,
-        // unless the save is itself changing App ID to something now-unique.
+        // fbusXactHasDuplicateAppId() in fbus_xact.h. Saving is refused while this is true.
+        // saveState is the xactSaveState_e of the last MSP_SET_XACT_PARAMS to this servo, and
+        // saveFailedField the first field read back with another value (0xFF: no answer).
         {
             xactServoParams_t params;
             memset(&params, 0, sizeof(params));
             bool ready = false;
             bool conflict = false;
             bool duplicateAppId = false;
+            xactSaveState_e saveState = XACT_SAVE_IDLE;
+            uint8_t saveFailedField = 0;
 
             if (fbusMasterIsEnabled() && sbufBytesRemaining(src) >= 1) {
                 const uint8_t phyID = sbufReadU8(src);
@@ -2996,6 +2944,7 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
                     ready = fbusXactIsServoParamsReady(phyID);
                     conflict = fbusXactHasServoConflict(phyID);
                     duplicateAppId = fbusXactHasDuplicateAppId(phyID);
+                    saveState = fbusXactGetSaveState(phyID, &saveFailedField);
                     if (!ready) {
                         fbusXactRequestParamsRead(phyID);
                     }
@@ -3020,6 +2969,8 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
             sbufWriteU8(dst, params.hasExtendedParams ? 1 : 0);
             sbufWriteU8(dst, params.workingMode);         // 0x40, only if hasExtendedParams
             sbufWriteU16(dst, params.maxAngle);           // 0x41, only if hasExtendedParams
+            sbufWriteU8(dst, saveState);
+            sbufWriteU8(dst, saveFailedField);
         }
         break;
 #endif
@@ -3341,39 +3292,13 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         if (dataSize != 1 + 16) {
             return MSP_RESULT_ERROR;
         }
+        // Plain index (API 12.11): any servo can be set up, also one past
+        // the current count (a bus output that is not set up yet)
         i = sbufReadU8(src);
-        
-        // Check if bus servos are actually configured
-        if (hasBusServosConfigured()) {
-            // When bus servos are configured, map the received index to actual servo index
-            // Skip unconfigured PWM servos between getServoCount() and BUS_SERVO_OFFSET
-            const uint8_t pwmServoCount = getServoCount();
-            const uint8_t totalCount = pwmServoCount + BUS_SERVO_CHANNELS;
-            
-            if (i >= totalCount) {
-                return MSP_RESULT_ERROR;
-            }
-            
-            // Map received index to actual servo index
-            if (i < pwmServoCount) {
-                // Configured PWM servo (S1-Sn where n = getServoCount())
-                // Index stays the same (0 to pwmServoCount-1)
-            } else {
-                // Bus servo (S9-S26)
-                // Map from sequential index to bus servo index
-                i = BUS_SERVO_OFFSET + (i - pwmServoCount);
-            }
-        } else {
-            // When bus servos are not configured, only accept PWM servo indices
-            if (i >= getServoCount()) {
-                return MSP_RESULT_ERROR;
-            }
-        }
-        
         if (i >= MAX_SUPPORTED_SERVOS) {
             return MSP_RESULT_ERROR;
         }
-        
+
         servoParamsMutable(i)->mid = sbufReadU16(src);
         servoParamsMutable(i)->min = sbufReadU16(src);
         servoParamsMutable(i)->max = sbufReadU16(src);
@@ -4071,6 +3996,34 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
             mixerConfigMutable()->collective_tilt_correction_pos = sbufReadS8(src);
             mixerConfigMutable()->collective_tilt_correction_neg = sbufReadS8(src);
         }
+        // API 12.11: optional SBUS and F.Bus output channel counts, used from
+        // the next frame. A count of 0 (what MSP_MIXER_CONFIG reports for an
+        // output that is not built) or one the output does not offer keeps
+        // the current setting, so the mixer fields before are never refused.
+        if (sbufBytesRemaining(src) >= 2) {
+            const uint8_t sbusCount = sbufReadU8(src);
+            const uint8_t fbusCount = sbufReadU8(src);
+#ifdef USE_SBUS_OUTPUT
+            const uint8_t sbusSetting = busOutChannelSetting(sbusCount);
+            if (sbusSetting <= BUS_OUT_CHANNELS_16) {
+                sbusOutConfigMutable()->channels = sbusSetting;
+            }
+#else
+            UNUSED(sbusCount);
+#endif
+#ifdef USE_FBUS_MASTER
+            const uint8_t fbusSetting = busOutChannelSetting(fbusCount);
+            if (fbusSetting < BUS_OUT_CHANNELS_COUNT) {
+                fbusMasterConfigMutable()->channels = fbusSetting;
+            }
+#else
+            UNUSED(fbusCount);
+#endif
+#ifdef USE_SERVOS
+            // So the servo lists read back next already hold the new count
+            servoUpdateCount();
+#endif
+        }
         mixerInitConfig();
         mixerUpdateMapping();
         break;
@@ -4308,28 +4261,6 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 #endif
 
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-    case MSP_SET_BUS_SERVO_CONFIG: {
-        // Validate payload length: need at least 2 bytes (index + sourceType)
-        if (sbufBytesRemaining(src) < 2) {
-            return MSP_RESULT_ERROR;
-        }
-        
-        // Read and validate index
-        uint8_t index = sbufReadU8(src);
-        if (index >= BUS_SERVO_CHANNELS) {
-            return MSP_RESULT_ERROR;
-        }
-        
-        // Read sourceType
-        uint8_t sourceType = sbufReadU8(src);
-        
-        // Apply configuration
-        busServoConfigMutable()->sourceType[index] = sourceType;
-        break;
-    }
-#endif
-
     case MSP_SET_NAME:
         memset(pilotConfigMutable()->name, 0, ARRAYLEN(pilotConfig()->name));
         for (unsigned int i = 0; i < MIN(MAX_NAME_LENGTH, dataSize); i++) {
@@ -4386,8 +4317,9 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 #ifdef USE_FBUS_MASTER
     case MSP_SET_XACT_SCAN:
         // Start a new sensor discovery phase on the FBUS master link. Not while armed: a
-        // rescan drops the discovered telemetry sensors until they are found again.
-        if (!fbusMasterIsEnabled() || ARMING_FLAG(ARMED)) {
+        // rescan drops the discovered telemetry sensors until they are found again. Nor while
+        // a servo is being saved: the read-back needs it in the servo list.
+        if (!fbusMasterIsEnabled() || ARMING_FLAG(ARMED) || fbusXactIsSaving()) {
             return MSP_RESULT_ERROR;
         }
         fbusXactStartSensorDiscovery();
@@ -4426,7 +4358,8 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
                 newParams.workingMode = sbufReadU8(src);
                 newParams.maxAngle = sbufReadU16(src);
 
-                // Compare with cache and write only differences
+                // Compare with cache and write only differences. The result of the save is
+                // reported by MSP_XACT_PARAMS once the servo has been read back.
                 if (!fbusXactCompareAndWriteParams(phyID, &newParams)) {
                     return MSP_RESULT_ERROR;
                 }
@@ -4644,9 +4577,18 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         for (int i = 0; i < FBUS_MASTER_MAX_FORWARDED_SENSORS; i++) {
             fbusMasterConfigMutable()->forwardedSensors[i] = sbufReadU8(src);
         }
+        // The FC's own IDs (0x0D MSP, 0x1B) cannot be forwarded: clear them,
+        // so the slot reads back as free
+        fbusSensorFixForwardedIds(fbusMasterConfigMutable()->forwardedSensors, FBUS_MASTER_MAX_FORWARDED_SENSORS);
         // Forwarding buffers are only loaded from config at boot -- reload
         // them now so the change is live immediately, without a reboot.
         fbusSensorInitForwarding();
+        // Port wiring (payload version 2), optional. Applied when the port
+        // is opened, so after a reboot.
+        if (sbufBytesRemaining(src) >= 2) {
+            fbusMasterConfigMutable()->pinSwap = sbufReadU8(src) ? 1 : 0;
+            fbusMasterConfigMutable()->inverted = sbufReadU8(src) ? 1 : 0;
+        }
         break;
 #endif
 

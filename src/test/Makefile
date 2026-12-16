@@ -340,6 +340,14 @@ rx_ibus_unittest_SRC := \
 		$(USER_DIR)/rx/ibus.c
 
 
+rx_fbus_unittest_SRC := \
+		$(USER_DIR)/rx/fbus.c \
+		$(USER_DIR)/rx/frsky_crc.c
+
+rx_fbus_unittest_DEFINES := \
+		USE_SERIALRX_FBUS=
+
+
 rx_rx_unittest_SRC := \
 		$(USER_DIR)/rx/rx.c \
 		$(USER_DIR)/fc/rc_modes.c \
@@ -599,6 +607,29 @@ fbus_sensor_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_sensor.c
 
 fbus_sensor_unittest_DEFINES := \
+        USE_FBUS_MASTER=
+
+fbus_master_unittest_SRC := \
+        $(USER_DIR)/drivers/fbus_master.c \
+        $(USER_DIR)/rx/frsky_crc.c
+
+fbus_master_unittest_DEFINES := \
+        USE_FBUS_MASTER=
+
+servos_unittest_SRC := \
+        $(USER_DIR)/flight/servos.c \
+        $(USER_DIR)/common/maths.c
+
+servos_unittest_DEFINES := \
+        USE_SERVOS= \
+        USE_SERVO_GEOMETRY_CORRECTION= \
+        USE_SBUS_OUTPUT=
+
+fbus_xact_unittest_SRC := \
+        $(USER_DIR)/drivers/fbus_xact.c \
+        $(USER_DIR)/rx/frsky_crc.c
+
+fbus_xact_unittest_DEFINES := \
         USE_FBUS_MASTER=
 
 setpoint_unittest_SRC := \

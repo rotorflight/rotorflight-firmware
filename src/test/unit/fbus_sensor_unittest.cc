@@ -301,6 +301,52 @@ TEST_F(FbusSensorForwardTest, CountsDevicesSendingAnAppId)
     EXPECT_EQ(0, fbusSensorCountFbusAppId(0));
 }
 
+TEST(FbusForwardableIdTest, FcOwnIdsAreNotForwardable)
+{
+    EXPECT_TRUE(fbusSensorIsForwardablePhysicalId(0x00));
+    EXPECT_TRUE(fbusSensorIsForwardablePhysicalId(0x0C));
+    EXPECT_TRUE(fbusSensorIsForwardablePhysicalId(0x0E));
+    EXPECT_TRUE(fbusSensorIsForwardablePhysicalId(0x1A));
+
+    EXPECT_FALSE(fbusSensorIsForwardablePhysicalId(FBUS_FC_MSP_PHYSICAL_ID));
+    EXPECT_FALSE(fbusSensorIsForwardablePhysicalId(FBUS_FC_COMMON_PHYSICAL_ID));
+    EXPECT_FALSE(fbusSensorIsForwardablePhysicalId(0x1C));
+    EXPECT_FALSE(fbusSensorIsForwardablePhysicalId(FBUS_INVALID_PHYSICAL_ID));
+}
+
+TEST(FbusForwardableIdTest, FixClearsOnlyReservedIds)
+{
+    uint8_t ids[] = { 0x0C, 0x0D, FBUS_INVALID_PHYSICAL_ID, 0x1B, 0x19, 0x40 };
+    EXPECT_TRUE(fbusSensorFixForwardedIds(ids, ARRAYLEN(ids)));
+
+    EXPECT_EQ(0x0C, ids[0]);
+    EXPECT_EQ(FBUS_INVALID_PHYSICAL_ID, ids[1]);
+    EXPECT_EQ(FBUS_INVALID_PHYSICAL_ID, ids[2]);
+    EXPECT_EQ(FBUS_INVALID_PHYSICAL_ID, ids[3]);
+    EXPECT_EQ(0x19, ids[4]);
+    EXPECT_EQ(FBUS_INVALID_PHYSICAL_ID, ids[5]);
+
+    // nothing left to fix
+    EXPECT_FALSE(fbusSensorFixForwardedIds(ids, ARRAYLEN(ids)));
+}
+
+TEST_F(FbusSensorForwardTest, ReservedIdIsNeitherForwardedNorShownAsForwarded)
+{
+    // a sensor on 0x0D: the FC answers 0x0D for its own MSP, so it is never forwarded
+    fbusMasterConfigMutable()->forwardedSensors[1] = FBUS_FC_MSP_PHYSICAL_ID;
+    fbusMasterConfigMutable()->forwardedSensors[2] = FBUS_FC_COMMON_PHYSICAL_ID;
+    fbusSensorInitForwarding();
+
+    EXPECT_TRUE(fbusSensorIsForwarded(RB));
+    EXPECT_FALSE(fbusSensorIsForwarded(FBUS_FC_MSP_PHYSICAL_ID));
+    EXPECT_FALSE(fbusSensorIsForwarded(FBUS_FC_COMMON_PHYSICAL_ID));
+
+    fbusSensorProcessData(FBUS_FC_MSP_PHYSICAL_ID, 0x0210, 123);
+    fbusSensorFrame_t frame;
+    EXPECT_FALSE(fbusSensorGetForwardedFrame(FBUS_FC_MSP_PHYSICAL_ID, &frame));
+    EXPECT_FALSE(fbusSensorPeekForwardedFrame(FBUS_FC_MSP_PHYSICAL_ID, &frame));
+}
+
 TEST(FbusGpsConvertTest, SpeedInCmPerSecond)
 {
     // FrSky GPS speed is knots * 1000; gpsSol.groundSpeed is cm/s
