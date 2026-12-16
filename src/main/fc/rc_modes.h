@@ -118,9 +118,15 @@ static inline bool isRangeUsable(const channelRange_t *range)
         range->startStep < range->endStep;
 }
 
+// The Configurator could save a range with no channel picked (index 255), which is past the end of rcInput[]
+static inline bool isAuxChannelValid(uint8_t auxChannelIndex)
+{
+    return auxChannelIndex < MAX_AUX_CHANNEL_COUNT;
+}
+
 static inline bool isRangeActive(uint8_t auxChannelIndex, const channelRange_t *range)
 {
-    if (isRangeUsable(range)) {
+    if (isAuxChannelValid(auxChannelIndex) && isRangeUsable(range)) {
         const uint16_t channelValue = rcInput[auxChannelIndex + CONTROL_CHANNEL_COUNT];
         return (channelValue >= STEP_TO_CHANNEL_VALUE(range->startStep) && channelValue < STEP_TO_CHANNEL_VALUE(range->endStep));
     }

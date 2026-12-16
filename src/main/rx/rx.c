@@ -651,7 +651,9 @@ void rxInit(void)
     // TODO - move to rc_mode.c
     for (int i = 0; i < MAX_MODE_ACTIVATION_CONDITION_COUNT; i++) {
         const modeActivationCondition_t *modeActivationCondition = modeActivationConditions(i);
-        if (modeActivationCondition->modeId == BOXARM && isRangeUsable(&modeActivationCondition->range)) {
+        if (modeActivationCondition->modeId == BOXARM &&
+            isAuxChannelValid(modeActivationCondition->auxChannelIndex) &&
+            isRangeUsable(&modeActivationCondition->range)) {
             // ARM switch is defined, determine an OFF value
             uint16_t value;
             if (modeActivationCondition->range.startStep > 0) {
