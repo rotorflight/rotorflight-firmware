@@ -122,7 +122,39 @@ typedef struct {
     float shakeRms;             // deg/s
 } tuneAdvisorAxis_t;
 
+// The tune a set of statistics was measured on
+typedef struct {
+    uint32_t pidHash;           // every PID profile setting that changes what is measured
+    uint32_t rateHash;          // the same for the rate profile
+    uint8_t pidProfile;         // index
+    uint8_t rateProfile;        // index
+
+    // What the clients work their advice out from
+    uint16_t P[XYZ_AXIS_COUNT];
+    uint16_t F[XYZ_AXIS_COUNT];
+    uint16_t B[XYZ_AXIS_COUNT];
+    uint8_t relaxType;
+    uint8_t relaxCutoff[XYZ_AXIS_COUNT];
+    uint8_t ratesType;
+    uint8_t rcRate[XYZ_AXIS_COUNT];
+    uint8_t sRate[XYZ_AXIS_COUNT];
+    uint8_t cyclicPolar;
+    uint8_t cyclicRing;
+} tuneAdvisorTune_t;
+
 void tuneAdvisorReset(void);
+
+// Arming: from here on, the set with more data from this flight is the one reported
+void tuneAdvisorStartFlight(void);
+
+// Count into the statistics of this tune from now on. Returns false if it was the current one.
+bool tuneAdvisorSetTune(const tuneAdvisorTune_t *tune);
+
+// The active profiles' tune
+void tuneAdvisorReadTune(tuneAdvisorTune_t *tune);
+
+// The tune the reported statistics were measured on. Returns false if there are none yet.
+bool tuneAdvisorGetTune(tuneAdvisorTune_t *out);
 
 // One 10 ms sample. Exposed for unit tests; the flight code calls tuneAdvisorUpdate().
 void tuneAdvisorProcessSample(const tuneAdvisorSample_t *sample);
@@ -130,7 +162,7 @@ void tuneAdvisorProcessSample(const tuneAdvisorSample_t *sample);
 // Every PID loop, after pidController()
 void tuneAdvisorUpdate(float dT);
 
-// A profile or a setting in the tune signature changed: the next armed sample checks it
+// A profile or a setting in the tune hashes changed: the next armed sample checks it
 #ifdef USE_TUNE_ADVISOR
 void tuneAdvisorTuneChanged(void);
 #else

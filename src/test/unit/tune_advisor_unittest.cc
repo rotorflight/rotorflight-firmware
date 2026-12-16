@@ -391,3 +391,157 @@ TEST_F(TuneAdvisorTest, ResetClearsEverything)
     EXPECT_EQ(0u, roll().shakeCount);
     EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
 }
+
+// PID profile, its values, rate profile, its values
+static tuneAdvisorTune_t tune(uint8_t pidProfile, uint32_t pidHash, uint8_t rateProfile, uint32_t rateHash)
+{
+    tuneAdvisorTune_t t = {};
+    t.pidProfile = pidProfile;
+    t.pidHash = pidHash;
+    t.rateProfile = rateProfile;
+    t.rateHash = rateHash;
+    return t;
+}
+
+static int reportedPidProfile(void)
+{
+    tuneAdvisorTune_t t;
+    return tuneAdvisorGetTune(&t) ? t.pidProfile : -1;
+}
+
+TEST_F(TuneAdvisorTest, LandingOnAnotherProfileKeepsTheFlight)
+{
+    const tuneAdvisorTune_t normal = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t idleUp = tune(1, 11, 1, 101);
+
+    tuneAdvisorStartFlight();
+    tuneAdvisorSetTune(&normal);
+    EXPECT_EQ(-1, reportedPidProfile());
+
+    EXPECT_TRUE(tuneAdvisorSetTune(&idleUp));
+    EXPECT_FALSE(tuneAdvisorSetTune(&idleUp));
+    gain = 1.3f;
+    flyRolls(60);
+    const tuneAdvisorAxis_t flown = roll();
+    const uint32_t seconds = tuneAdvisorGetValidSamples();
+
+    // Back to normal, and a short hover with the other response
+    tuneAdvisorSetTune(&normal);
+    gain = 0.7f;
+    flyRolls(5);
+
+    EXPECT_EQ(1, reportedPidProfile());
+    EXPECT_EQ(seconds, tuneAdvisorGetValidSamples());
+    EXPECT_EQ(flown.ffCount, roll().ffCount);
+    EXPECT_FLOAT_EQ(flown.ffGain, roll().ffGain);
+}
+
+TEST_F(TuneAdvisorTest, SwitchingBackContinuesTheSameStatistics)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
+
+    tuneAdvisorSetTune(&a);
+    flyRolls(20);
+    const uint32_t first = tuneAdvisorGetValidSamples();
+
+    tuneAdvisorSetTune(&b);
+    flyRolls(10);
+    tuneAdvisorSetTune(&a);
+    flyRolls(20);
+
+    EXPECT_EQ(0, reportedPidProfile());
+    // The first samples, before the body moved, did not count
+    EXPECT_NEAR(2.0f * first, tuneAdvisorGetValidSamples(), 20);
+}
+
+TEST_F(TuneAdvisorTest, TheProfileFlownMostIsReported)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
+    const tuneAdvisorTune_t c = tune(2, 12, 0, 100);
+
+    tuneAdvisorSetTune(&a);
+    flyRolls(5);
+    tuneAdvisorSetTune(&b);
+    flyRolls(30);
+    EXPECT_EQ(1, reportedPidProfile());
+
+    // A third profile takes the place of the set with less data
+    tuneAdvisorSetTune(&c);
+    flyRolls(10);
+    EXPECT_EQ(1, reportedPidProfile());
+    flyRolls(40);
+    EXPECT_EQ(2, reportedPidProfile());
+}
+
+TEST_F(TuneAdvisorTest, EditingAProfileDropsItsStatistics)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 1, 101);
+
+    // PID values of the active profile
+    tuneAdvisorSetTune(&a);
+    flyRolls(20);
+    const tuneAdvisorTune_t aPid = tune(0, 20, 0, 100);
+    EXPECT_TRUE(tuneAdvisorSetTune(&aPid));
+    EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
+
+    // Rate values of a profile left behind: noticed on the way back to it
+    flyRolls(20);
+    tuneAdvisorSetTune(&b);
+    EXPECT_EQ(0, reportedPidProfile());
+    const tuneAdvisorTune_t aRate = tune(0, 20, 0, 200);
+    tuneAdvisorSetTune(&aRate);
+    EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
+}
+
+TEST_F(TuneAdvisorTest, TheLastFlightDecidesWhichSetIsReported)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
+
+    tuneAdvisorStartFlight();
+    tuneAdvisorSetTune(&a);
+    flyRolls(60);
+
+    // Never cleared; the next flight is shorter and on the other profile
+    tuneAdvisorStartFlight();
+    tuneAdvisorSetTune(&b);
+    EXPECT_EQ(0, reportedPidProfile());
+    flyRolls(20);
+    EXPECT_EQ(1, reportedPidProfile());
+}
+
+TEST_F(TuneAdvisorTest, ClearEmptiesBothSetsAndKeepsCountingOnTheTune)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
+
+    tuneAdvisorSetTune(&a);
+    flyRolls(20);
+    tuneAdvisorSetTune(&b);
+    flyRolls(5);
+
+    tuneAdvisorReset();
+    EXPECT_EQ(-1, reportedPidProfile());
+    EXPECT_EQ(0u, tuneAdvisorGetValidSamples());
+
+    EXPECT_FALSE(tuneAdvisorSetTune(&b));
+    flyRolls(5);
+    EXPECT_EQ(1, reportedPidProfile());
+}
+
+TEST_F(TuneAdvisorTest, AReleaseDoesNotCarryOverAProfileSwitch)
+{
+    const tuneAdvisorTune_t a = tune(0, 10, 0, 100);
+    const tuneAdvisorTune_t b = tune(1, 11, 0, 100);
+
+    tuneAdvisorSetTune(&a);
+    feed(200, 200, 50);
+    tuneAdvisorSetTune(&b);
+    feed(0, -60, 100);
+
+    EXPECT_EQ(0, roll().releases);
+    EXPECT_EQ(0u, roll().fullCount);
+}

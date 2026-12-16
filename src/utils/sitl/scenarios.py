@@ -21,6 +21,9 @@ Scenarios:
   rpmsensor  RPM sensor wiring check (MSP_FREQ_SENSOR_STATUS) with the shaft turned slowly by
              hand, disarmed: port 1 active, edges count at the shaft frequency, the pin
              toggles; no edges once the shaft stops
+  tuneadvisor  MSP2_GET_TUNE_ADVISOR after flying on PID/rate profile 2 and landing on profile
+             1: the flight on profile 2 is still there, with its own profiles and gains; an
+             edit of the profile flown drops it. The gyro answers the roll stick directly
 """
 
 import importlib.util
@@ -40,6 +43,8 @@ spec.loader.exec_module(smoke)
 
 MSP_SELECT_SETTING = 210
 MSP_FREQ_SENSOR_STATUS = 168
+MSP_PID_TUNING, MSP_SET_PID_TUNING = 112, 202
+MSP2_GET_TUNE_ADVISOR, MSP2_CLEAR_TUNE_ADVISOR = 0x5F10, 0x5F11
 G = 9.80665
 # rotor law (dw/dt in rad/s^2; u 0..1, V volts, w rad/s, c collective -1..1)
 A, B, K0, K1 = 987.7, 16.84, 7.0e-4, 1.10e-2
@@ -55,6 +60,7 @@ class Rotor(threading.Thread):
         self.w = 0.0
         self.hold_rpm = None    # turn the shaft at this rpm regardless of the motor
         self.throttle = 0.0
+        self.roll_rate = 0.0    # rad/s, on the FDM gyro
         self.out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.out.bind(("127.0.0.1", smoke.OUTPUT_PORT))
         self.out.setblocking(False)
@@ -83,7 +89,7 @@ class Rotor(threading.Thread):
             self.w = max(0.0, self.w + (drive - self.w ** 2 * (K0 + K1 * COLLECTIVE ** 2)) * dt)
             if self.hold_rpm is not None:
                 self.w = self.hold_rpm * 2 * math.pi / 60
-            pkt = struct.pack("<21d", now - t0, 0, 0, 0, 0, 0, -G, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            pkt = struct.pack("<21d", now - t0, self.roll_rate, 0, 0, 0, 0, -G, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                               self.rpm, 0, 0, 0)        # 168 bytes: + motor_erpm[4]
             self.fdm.sendto(pkt, ("127.0.0.1", smoke.FDM_PORT))
             n += 1
@@ -103,22 +109,50 @@ class Pilot(threading.Thread):
         super().__init__(daemon=True)
         self.msp, self.lock = msp, threading.Lock()
         self.throttle, self.arm, self.link = 1000, 1000, True
+        self.roll = 1500
         self.running = True
 
     def run(self):
         while self.running:
             if self.link:
                 with self.lock:
-                    self.msp.rc(smoke.rc_frame(self.throttle, self.arm))
+                    frame = smoke.rc_frame(self.throttle, self.arm)
+                    frame[0] = self.roll
+                    self.msp.rc(frame)
             time.sleep(0.02)
 
     def request(self, cmd, payload=b""):
         with self.lock:
             return self.msp.request(cmd, payload)
 
+    def request_v2(self, cmd, payload=b""):
+        with self.lock:
+            return msp_v2(self.msp.sock, cmd, payload)
+
     def status(self):
         with self.lock:
             return self.msp.status()
+
+
+def msp_v2(sock, cmd, payload=b"", timeout=3.0):
+    """MSPv2 native request: the reply's payload, or None for an error reply."""
+    body = struct.pack("<BHH", 0, cmd, len(payload)) + payload
+    sock.sendall(b"$X<" + body + bytes([smoke.crc8_dvb_s2(body)]))
+    buf, deadline = b"", time.time() + timeout
+    while time.time() < deadline:
+        try:
+            chunk = sock.recv(512)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise smoke.Failure("MSP connection closed")
+        buf += chunk
+        i = buf.find(b"$X")
+        if i >= 0 and len(buf) >= i + 8:
+            size = struct.unpack_from("<H", buf, i + 6)[0]
+            if len(buf) >= i + 9 + size:
+                return None if buf[i + 2:i + 3] == b"!" else buf[i + 8:i + 8 + size]
+    raise smoke.Failure("no MSPv2 reply to 0x%04X within %.0f s" % (cmd, timeout))
 
 
 def start(elf, commands):
@@ -320,8 +354,84 @@ def scenario_rpmsensor(elf):
         stop(s, rotor, pilot)
 
 
+def advisor(pilot):
+    """What the tune advisor reports: seconds, roll P, roll ffCount, PID and rate profile."""
+    roll = pilot.request_v2(MSP2_GET_TUNE_ADVISOR, bytes([0]))
+    flown = pilot.request_v2(MSP2_GET_TUNE_ADVISOR, bytes([3]))
+    if roll is None or len(roll) != 51 or flown is None or len(flown) != 9 or flown[1] & 3 != 3:
+        raise smoke.Failure("tuneadvisor: unexpected replies %r, %r" % (roll, flown))
+    if pilot.request_v2(MSP2_GET_TUNE_ADVISOR, bytes([4])) is not None:
+        raise smoke.Failure("tuneadvisor: axis 4 answered")
+    return {"seconds": struct.unpack_from("<H", roll, 2)[0], "P": struct.unpack_from("<I", roll, 4)[0] & 1023,
+            "count": struct.unpack_from("<H", roll, 11)[0], "pid": flown[4], "rate": flown[5]}
+
+
+def scenario_tuneadvisor(elf):
+    s, rotor, pilot = start(elf, GOV + ["profile 1", "set roll_p_gain = 61", "set gov_headspeed = 3000",
+                                        "profile 0", "set roll_p_gain = 41", "set gov_headspeed = 3000"])
+
+    def select(profile):
+        pilot.request(MSP_SELECT_SETTING, bytes([profile]))          # PID profile
+        pilot.request(MSP_SELECT_SETTING, bytes([0x80 | profile]))   # rate profile
+
+    def rolls(seconds):
+        """Roll stick one way and the other, the rate following it"""
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            x = math.sin(2 * math.pi * 0.5 * (time.time() - t0))
+            pilot.roll, rotor.roll_rate = int(1500 + 250 * x), math.radians(120) * x
+            time.sleep(0.01)
+        pilot.roll, rotor.roll_rate = 1500, 0.0
+
+    def expect(what, got, want):
+        if any(got[k] != v for k, v in want.items()):
+            raise smoke.Failure("tuneadvisor: %s: %s, expected %s" % (what, got, want))
+
+    try:
+        if pilot.request_v2(MSP2_CLEAR_TUNE_ADVISOR) is None:
+            raise smoke.Failure("tuneadvisor: clear refused")
+        arm(pilot)
+        pilot.throttle = 2000
+        spool(rotor, 3000, 10)
+        select(1)
+        rolls(8)
+        flown = advisor(pilot)
+        expect("flown on profile 2", flown, {"P": 61, "pid": 2, "rate": 2})
+        if flown["seconds"] < 5 or flown["count"] < 100:
+            raise smoke.Failure("tuneadvisor: 8 s of rolls counted as %s" % flown)
+
+        select(0)
+        time.sleep(1)
+        pilot.throttle, pilot.arm = 1000, 1000
+        time.sleep(1)
+        landed = advisor(pilot)
+        expect("landed on profile 1", landed, {"P": 61, "pid": 2, "rate": 2})
+        if landed["seconds"] < flown["seconds"] or landed["count"] < flown["count"]:
+            raise smoke.Failure("tuneadvisor: %s in flight, %s after landing on profile 1" % (flown, landed))
+        smoke.log("PASS tuneadvisor: landed on profile 1, the flight on profile 2 is kept (%(seconds)d s)" % landed)
+
+        # Profile 2 edited on the ground, then armed on it: those numbers are out of date
+        select(1)
+        gains = bytearray(pilot.request(MSP_PID_TUNING))
+        struct.pack_into("<H", gains, 0, 70)
+        pilot.request(MSP_SET_PID_TUNING, bytes(gains))
+        expect("edited on the ground", advisor(pilot), {"P": 61, "pid": 2})
+        arm(pilot)
+        pilot.throttle = 2000
+        spool(rotor, 3000, 10)
+        rolls(3)
+        again = advisor(pilot)
+        expect("flown on the edited profile", again, {"P": 70, "pid": 2, "rate": 2})
+        if not 1 <= again["seconds"] <= 4:
+            raise smoke.Failure("tuneadvisor: 3 s on the edited profile counted as %s" % again)
+        smoke.log("PASS tuneadvisor: an edit of the profile flown starts its statistics again")
+    finally:
+        pilot.throttle = 1000
+        stop(s, rotor, pilot)
+
+
 SCENARIOS = {"governor": scenario_governor, "profile": scenario_profile, "failsafe": scenario_failsafe,
-             "rpmsensor": scenario_rpmsensor}
+             "rpmsensor": scenario_rpmsensor, "tuneadvisor": scenario_tuneadvisor}
 
 
 def main():

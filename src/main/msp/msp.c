@@ -2653,29 +2653,43 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // Counts saturate at 65535 (about 11 min of 100 Hz samples); bigRebounds (no advice reads
         // it; the Ethos suite clears it after each flight) and scaled values saturate at their
         // byte's range.
+        // Axis 3 asks for the profiles and settings the statistics were measured on, which an
+        // axis reply has no room for: after a profile switch they are not the active ones.
         if (sbufBytesRemaining(src) != 1) {
             return MSP_RESULT_ERROR;
         }
         const uint8_t axis = sbufReadU8(src);
-        if (axis >= XYZ_AXIS_COUNT) {
+        if (axis > XYZ_AXIS_COUNT) {
             return MSP_RESULT_ERROR;
+        }
+
+        tuneAdvisorTune_t tune;
+        if (!tuneAdvisorGetTune(&tune)) {
+            tuneAdvisorReadTune(&tune);
+        }
+
+        sbufWriteU8(dst, 3); // payload version
+        // bits 0-1 axis, bit 2 collecting now, bits 3-5 rates type
+        sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0) | ((tune.ratesType & 0x07) << 3));
+        sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
+
+        if (axis == XYZ_AXIS_COUNT) {
+            sbufWriteU8(dst, tune.pidProfile + 1);
+            sbufWriteU8(dst, tune.rateProfile + 1);
+            sbufWriteU8(dst, tune.cyclicPolar);
+            sbufWriteU8(dst, tune.cyclicRing);
+            sbufWriteU8(dst, tune.relaxType);
+            break;
         }
 
         tuneAdvisorAxis_t ta;
         tuneAdvisorGetAxis(axis, &ta);
 
-        sbufWriteU8(dst, 3); // payload version
-        // bits 0-1 axis, bit 2 collecting now, bits 3-5 rates type
-        sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0) |
-                         ((currentControlRateProfile->rates_type & 0x07) << 3));
-        sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
-
         // The tune these numbers belong to, so a client can suggest new values
-        sbufWriteU32(dst, mspPackGains(currentPidProfile->pid[axis].P, currentPidProfile->pid[axis].F,
-                                       currentPidProfile->pid[axis].B));
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_cutoff[axis]);
-        sbufWriteU8(dst, currentControlRateProfile->rcRates[axis]);
-        sbufWriteU8(dst, currentControlRateProfile->sRates[axis]);
+        sbufWriteU32(dst, mspPackGains(tune.P[axis], tune.F[axis], tune.B[axis]));
+        sbufWriteU8(dst, tune.relaxCutoff[axis]);
+        sbufWriteU8(dst, tune.rcRate[axis]);
+        sbufWriteU8(dst, tune.sRate[axis]);
 
         sbufWriteU16(dst, mspSatU16(ta.ffCount));
         sbufWriteU8(dst, mspScaledU8(ta.ffGain, 64));               // x64, 0..3.98
