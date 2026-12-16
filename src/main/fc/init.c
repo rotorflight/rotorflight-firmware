@@ -574,6 +574,10 @@ void init(void)
 
     mixerInit();
 
+#ifdef USE_SRXL2_ESC
+    srxl2escInitMotorConfig();
+#endif
+
 #ifdef USE_MOTOR
     motorInit();
     systemState |= SYSTEM_STATE_MOTORS_READY;
@@ -874,9 +878,12 @@ void init(void)
 #endif
 
 #ifdef USE_FLASH_CHIP
-    if (!(initFlags & FLASH_INIT_ATTEMPTED))
-    {
+    if (!(initFlags & FLASH_INIT_ATTEMPTED)) {
+#ifdef USE_FLASH_FILE
+        flashInit(NULL);    // no bus to configure; see pg/flash.c
+#else
         flashInit(flashConfig());
+#endif
         initFlags |= FLASH_INIT_ATTEMPTED;
     }
 #endif
@@ -1096,6 +1103,10 @@ void init(void)
     swdPinsInit();
 
     unusedPinsInit();
+
+    // Seed the pseudo-random generator (telemetry interval jitter, LED flicker)
+    // so the sequence differs between boards and boots.
+    randomSeed(micros() ^ U_ID_0 ^ U_ID_1 ^ U_ID_2);
 
     tasksInit();
 

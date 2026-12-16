@@ -340,6 +340,7 @@ bool handleCrsfMspFrameBuffer(mspResponseFnPtr responseFn)
  * uint16      Altitude ( meter ­1000m offset )
  * uint8_t     Satellites in use ( counter )
  */
+#ifdef USE_GPS
 static void crsfFrameGps(sbuf_t *dst)
 {
     sbufWriteU8(dst, CRSF_FRAMETYPE_GPS);
@@ -350,6 +351,7 @@ static void crsfFrameGps(sbuf_t *dst)
     sbufWriteU16BE(dst, getEstimatedAltitudeCm() / 100 + 1000);
     sbufWriteU8(dst, gpsSol.numSat);
 }
+#endif
 
 /*
  * 0x07 Variometer sensor
@@ -661,12 +663,14 @@ void crsfSensorEncodeAccel(telemetrySensor_t *sensor, sbuf_t *buf)
     sbufWriteS16BE(buf, acc.accADC[2] * acc.dev.acc_1G_rec * 100);
 }
 
+#ifdef USE_GPS
 void crsfSensorEncodeLatLong(telemetrySensor_t *sensor, sbuf_t *buf)
 {
     UNUSED(sensor);
     sbufWriteS32BE(buf, gpsSol.llh.lat);
     sbufWriteS32BE(buf, gpsSol.llh.lon);
 }
+#endif
 
 void crsfSensorEncodeAdjFunc(telemetrySensor_t *sensor, sbuf_t *buf)
 {
@@ -796,16 +800,18 @@ static telemetrySensor_t crsfCustomTelemetrySensors[] =
     TLM_SENSOR(ACCEL_Y,                 0x1112,   200,  3000,    100,   S16),
     TLM_SENSOR(ACCEL_Z,                 0x1113,   200,  3000,    100,   S16),
 
+#ifdef USE_GPS
     TLM_SENSOR(GPS_SATS,                0x1121,   500,  3000,    0,     U8),
     TLM_SENSOR(GPS_PDOP,                0x1122,   500,  3000,    0,     U8),
     TLM_SENSOR(GPS_HDOP,                0x1123,   500,  3000,    0,     U8),
     TLM_SENSOR(GPS_VDOP,                0x1124,   500,  3000,    0,     U8),
     TLM_SENSOR(GPS_COORD,               0x1125,   200,  3000,    0,     LatLong),
-    TLM_SENSOR(GPS_ALTITUDE,            0x1126,   200,  3000,    0,     S16),
+    TLM_SENSOR(GPS_ALTITUDE,            0x1126,   200,  3000,    10,    S16),
     TLM_SENSOR(GPS_HEADING,             0x1127,   200,  3000,    0,     S16),
     TLM_SENSOR(GPS_GROUNDSPEED,         0x1128,   200,  3000,    0,     U16),
     TLM_SENSOR(GPS_HOME_DISTANCE,       0x1129,   200,  3000,    0,     U16),
     TLM_SENSOR(GPS_HOME_DIRECTION,      0x112A,   200,  3000,    0,     S16),
+#endif
 
     TLM_SENSOR(CPU_LOAD,                0x1141,   500,  3000,    10,    U8),
     TLM_SENSOR(SYS_LOAD,                0x1142,   500,  3000,    10,    U8),
@@ -1087,10 +1093,10 @@ void crsfProcessDisplayPortCmd(uint8_t *frameStart)
 static int crsfTransmitSbufBuf(sbuf_t *dst, uint8_t *frame)
 {
     // frame size including CRC
-    const size_t frameSize = crsfSbufLen(dst) + 2;
+    const size_t frameSize = crsfSbufLen(dst) + 1;
 
-    // Set frame length into the placeholder
-    crsfFrame[1] = frameSize - 3;
+    // Set frame length (without device address and frame length) into the placeholder
+    crsfFrame[1] = frameSize - 2;
 
     // frame CRC
     crc8_dvb_s2_sbuf_append(dst, &crsfFrame[2]); // start at byte 2, since CRC does not include device address and frame length
@@ -1374,7 +1380,7 @@ static void INIT_CODE crsfInitCustomTelemetry(void)
                     if (telemetryConfig()->telemetry_interval[j])
                         sensor->fast_interval = telemetryConfig()->telemetry_interval[j];
                     if (sensor->slow_interval > 1000)
-                        sensor->slow_interval += rand() % 100;
+                        sensor->slow_interval += randomU32() % 100;
                     telemetryScheduleAdd(sensor);
                 }
             }

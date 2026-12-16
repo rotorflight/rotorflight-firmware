@@ -40,3 +40,24 @@
 // serialrx_provider and reports which combo (if any) produces signal.
 #define MSP2_RX_SERIAL_TRIAL                0x5F12
 
+// action: 0 = poll only, 1 = (re)start - detects the right-angle board
+// alignment from a level baseline followed by a tail lift, and applies it
+// (unsaved) on success.
+#define MSP2_BOARD_AUTO_ALIGN               0x5F13
+
+// action: 0 = read only, 1 = tail pin to SERVO 4, 2 = tail pin to MOTOR 2.
+// Replies with where the tail pin is (tailOutput_e) and the result of the
+// action (tailOutputResult_e). Changes the config unsaved; it takes effect
+// after a save and reboot. Actions 1 and 2 are refused while armed.
+#define MSP2_TAIL_MOTOR_OUTPUT              0x5F14
+
+// Latest decoded FBUS/S.Port sensor values (drivers/fbus_sensor.c), one block per
+// sensor type, for the configurator's sensors tab. 0x5F15, not 0x5F14: that one is
+// claimed by an open PR (#541).
+#define MSP2_GET_FBUS_SENSORS_STATUS        0x5F15
+
+// SRXL2 ESC bus settings (pg/srxl2_esc.h): throttle rate, telemetry poll interval
+// and the channel carrying motor 2 (0 = single motor). CLI srxl2esc_* settings.
+#define MSP2_GET_SRXL2_ESC_CONFIG           0x5F16
+#define MSP2_SET_SRXL2_ESC_CONFIG           0x5F17
+

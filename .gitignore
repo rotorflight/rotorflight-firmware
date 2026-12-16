@@ -25,6 +25,7 @@ README.pdf
 /build/
 # local changes only
 make/local.mk
+make/local-ci.json
 
 # artefacts for VisualGDB (running in Visual Studio)
 mcu.mak
@@ -50,8 +51,6 @@ ubuntu*.log
 
 # EEPROM image file (created by SITL)
 eeprom.bin
-
-
 
 # Accidentally committed files
 CH32H417RM.PDF
@@ -80,3 +79,6 @@ usb_enumeration_debug_usbvcp.m
 /*.txt
 /CH32H415_DFU-master/
 /rotorflight/
+
+# python bytecode (src/utils scripts)
+__pycache__/

@@ -33,6 +33,8 @@
 #include "config/config.h"
 #include "config/config_reset.h"
 
+#include "drivers/time.h"
+
 #include "fc/runtime_config.h"
 #include "fc/rc_controls.h"
 #include "fc/rc_modes.h"
@@ -163,20 +165,42 @@ void mixerSaturateOutput(uint8_t index)
     }
 }
 
+// Lapse time of an override set with a timeout (MSP_SET_MIXER_OVERRIDE with the
+// optional timeout field). An override set without one stays until cleared.
+static timeMs_t mixerOverrideExpiryMs[MIXER_INPUT_COUNT];
+static bool     mixerOverrideTimed[MIXER_INPUT_COUNT];
+
+static int16_t mixerCurrentOverride(uint8_t index)
+{
+    if (mixerOverrideTimed[index] && OVERRIDE_EXPIRED(millis(), mixerOverrideExpiryMs[index])) {
+        mixer.override[index] = MIXER_OVERRIDE_OFF;
+        mixerOverrideTimed[index] = false;
+    }
+    return mixer.override[index];
+}
+
 int16_t mixerGetOverride(uint8_t index)
 {
-    return mixer.override[index];
+    return mixerCurrentOverride(index);
 }
 
 int16_t mixerSetOverride(uint8_t index, int16_t value)
 {
+    mixerOverrideTimed[index] = false;
     return mixer.override[index] = value;
+}
+
+void mixerSetOverrideTimed(uint8_t index, int16_t value, uint16_t timeoutMs)
+{
+    mixer.override[index] = value;
+    mixerOverrideExpiryMs[index] = OVERRIDE_EXPIRY_MS(millis(), timeoutMs);
+    mixerOverrideTimed[index] = true;
 }
 
 bool isMixerOverrideActive(void)
 {
     for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
-        const int16_t ovr = mixer.override[i];
+        const int16_t ovr = mixerCurrentOverride(i);
         if ((ovr >= MIXER_OVERRIDE_MIN && ovr <= MIXER_OVERRIDE_MAX) || ovr == MIXER_OVERRIDE_PASSTHROUGH)
             return true;
     }
@@ -254,10 +278,11 @@ static void mixerSetInput(int index, float value)
 {
     // Use override or wiggle only if not armed
     if (!ARMING_FLAG(ARMED)) {
-        if (mixer.override[index] >= MIXER_OVERRIDE_MIN && mixer.override[index] <= MIXER_OVERRIDE_MAX) {
-            value = mixer.override[index] / 1000.0f;
+        const int16_t ovr = mixerCurrentOverride(index);
+        if (ovr >= MIXER_OVERRIDE_MIN && ovr <= MIXER_OVERRIDE_MAX) {
+            value = ovr / 1000.0f;
         }
-        else if (mixer.override[index] == MIXER_OVERRIDE_PASSTHROUGH) {
+        else if (ovr == MIXER_OVERRIDE_PASSTHROUGH) {
             value = mixerGetPassthroughInput(index, value);
         }
         else if (wiggleActive()) {
@@ -660,17 +685,21 @@ void INIT_CODE mixerInitConfig(void)
     mixer.tailCenterTrim = mixerConfig()->tail_center_trim / 1000.0f;
 }
 
-static void INIT_CODE setMapping(uint8_t in, uint8_t out)
+static void setMapping(uint8_t in, uint8_t out)
 {
     mixer.mapping[out] = BIT(in);
 
+    // SET replaces whatever fed this output, so the cyclic flag follows it too
     if (in == MIXER_IN_STABILIZED_ROLL || in == MIXER_IN_STABILIZED_PITCH ||
         in == MIXER_IN_RC_COMMAND_ROLL || in == MIXER_IN_RC_COMMAND_PITCH) {
         mixer.cyclicMapping |= BIT(out);
     }
+    else {
+        mixer.cyclicMapping &= ~BIT(out);
+    }
 }
 
-static void INIT_CODE addMapping(uint8_t in, uint8_t out)
+static void addMapping(uint8_t in, uint8_t out)
 {
     mixer.mapping[out] |= BIT(in);
 
@@ -683,16 +712,18 @@ static void INIT_CODE addMapping(uint8_t in, uint8_t out)
 #define addServoMapping(INDEX,SERVO)    addMapping((INDEX), MIXER_SERVO_OFFSET + (SERVO))
 #define addMotorMapping(INDEX,MOTOR)    addMapping((INDEX), MIXER_MOTOR_OFFSET + (MOTOR))
 
-void INIT_CODE mixerInit(void)
+// Rebuild the output -> inputs map that mixerSaturateOutput() uses to flag the
+// stabilized inputs feeding a servo at its travel limit, and the cyclic map the
+// servo speed limit uses. Called at init and after every live write to the
+// rules or to the swash/tail type (MSP_SET_MIXER_RULE, MSP_SET_MIXER_CONFIG,
+// CLI "mixer rule" and "mixer reset"), so anti-windup follows the current
+// wiring rather than the boot-time one.
+void mixerUpdateMapping(void)
 {
     for (int i = 0; i < MIXER_OUTPUT_COUNT; i++) {
-        mixer.output[i] = 0;
         mixer.mapping[i] = 0;
     }
-
-    for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
-        mixer.override[i] = MIXER_OVERRIDE_OFF;
-    }
+    mixer.cyclicMapping = 0;
 
     if (mixerConfig()->swash_type)
     {
@@ -752,6 +783,20 @@ void INIT_CODE mixerInit(void)
                 break;
         }
     }
+}
+
+void INIT_CODE mixerInit(void)
+{
+    for (int i = 0; i < MIXER_OUTPUT_COUNT; i++) {
+        mixer.output[i] = 0;
+    }
+
+    for (int i = 1; i < MIXER_INPUT_COUNT; i++) {
+        mixer.override[i] = MIXER_OVERRIDE_OFF;
+        mixerOverrideTimed[i] = false;
+    }
+
+    mixerUpdateMapping();
 
     mixerInitConfig();
 
