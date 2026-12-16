@@ -24,7 +24,6 @@
 #include <math.h>
 #include "platform.h"
 
-
 #include "blackbox/blackbox.h"
 
 #include "build/build_config.h"
@@ -878,9 +877,10 @@ void init(void)
 #endif
 
 #ifdef USE_FLASH_CHIP
-    if (!(initFlags & FLASH_INIT_ATTEMPTED)) {
+    if (!(initFlags & FLASH_INIT_ATTEMPTED))
+    {
 #ifdef USE_FLASH_FILE
-        flashInit(NULL);    // no bus to configure; see pg/flash.c
+        flashInit(NULL); // no bus to configure; see pg/flash.c
 #else
         flashInit(flashConfig());
 #endif

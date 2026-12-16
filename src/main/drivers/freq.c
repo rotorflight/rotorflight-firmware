@@ -258,7 +258,8 @@ static FAST_CODE void freqEdgeCallback16(timerCCHandlerRec_t *cbRec, captureComp
 {
     freqInputPort_t *input = container_of(cbRec, freqInputPort_t, edgeCb);
 
-    if (input->enabled) {
+    if (input->enabled)
+    {
         // Raw edge count, also at speeds too low for a frequency reading
         input->edges++;
 
@@ -269,7 +270,8 @@ static FAST_CODE void freqEdgeCallback16(timerCCHandlerRec_t *cbRec, captureComp
             if (period)
             {
                 float freq = input->clock / (input->prescaler * period);
-                if (period > FREQ_PERIOD_MIN(input->period) && period < FREQ_PERIOD_MAX(input->period)) {
+                if (period > FREQ_PERIOD_MIN(input->period) && period < FREQ_PERIOD_MAX(input->period))
+                {
                     if (freq < input->minhz)
                         freq = 0;
                     if (freq < input->maxhz)
@@ -319,7 +321,8 @@ static FAST_CODE void freqEdgeCallback32(timerCCHandlerRec_t *cbRec, captureComp
     UNUSED(capture16);
     freqInputPort_t *input = container_of(cbRec, freqInputPort_t, edgeCb);
 
-    if (input->enabled) {
+    if (input->enabled)
+    {
         // Raw edge count, also at speeds too low for a frequency reading
         input->edges++;
 
@@ -330,7 +333,8 @@ static FAST_CODE void freqEdgeCallback32(timerCCHandlerRec_t *cbRec, captureComp
             if (period)
             {
                 float freq = input->clock / period;
-                if (period > FREQ_PERIOD_MIN(input->period) && period < FREQ_PERIOD_MAX(input->period)) {
+                if (period > FREQ_PERIOD_MIN(input->period) && period < FREQ_PERIOD_MAX(input->period))
+                {
                     if (freq < input->minhz)
                         freq = 0;
                     if (freq < input->maxhz)
@@ -510,7 +514,8 @@ uint32_t getFreqSensorRPM(uint8_t port)
 
 uint16_t getFreqSensorEdgeCount(uint8_t port)
 {
-    if (port < FREQ_SENSOR_PORT_COUNT) {
+    if (port < FREQ_SENSOR_PORT_COUNT)
+    {
         return freqInputPorts[port].edges;
     }
     return 0;
@@ -518,7 +523,8 @@ uint16_t getFreqSensorEdgeCount(uint8_t port)
 
 bool getFreqSensorPinState(uint8_t port)
 {
-    if (port < FREQ_SENSOR_PORT_COUNT && freqInputPorts[port].enabled) {
+    if (port < FREQ_SENSOR_PORT_COUNT && freqInputPorts[port].enabled)
+    {
         return IORead(freqInputPorts[port].pin);
     }
     return false;

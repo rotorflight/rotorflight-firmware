@@ -218,7 +218,7 @@ static const char compassBar[] = {
     SYM_HEADING_LINE, SYM_HEADING_DIVIDED_LINE, SYM_HEADING_LINE};
 
 static unsigned activeOsdElementCount = 0;
-static uint8_t activeElement = 0;           // next element osdDrawNextActiveElement() draws
+static uint8_t activeElement = 0; // next element osdDrawNextActiveElement() draws
 static uint8_t activeOsdElementArray[OSD_ITEM_COUNT];
 static bool backgroundLayerSupported = false;
 
@@ -1955,7 +1955,8 @@ bool osdDrawNextActiveElement(displayPort_t *osdDisplayPort, timeUs_t currentTim
     UNUSED(currentTimeUs);
     bool retval = true;
 
-    if (activeElement >= activeOsdElementCount) {
+    if (activeElement >= activeOsdElementCount)
+    {
         // List got shorter under us: start over instead of never drawing again
         activeElement = 0;
         return false;
