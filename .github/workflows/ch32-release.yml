@@ -3,7 +3,7 @@ name: CH32H417 Release
 on:
   push:
     tags:
-      - 'ch32/*'
+      - "ch32/*"
 
 permissions:
   contents: write
