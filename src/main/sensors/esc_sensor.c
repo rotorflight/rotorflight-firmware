@@ -1064,7 +1064,7 @@ static void blSensorProcess(timeUs_t currentTimeUs)
             break;
 
         case DSHOT_TRIGGER_ACTIVE:
-            if (cmpTimeUs(currentTimeUs, dshotTriggerTimestamp) < BLHELI32_REQ_TIMEOUT * 1000) {
+            if ((timeUs_t)(currentTimeUs - dshotTriggerTimestamp) < BLHELI32_REQ_TIMEOUT * 1000U) {
                 uint8_t state = blDecodeTelemetryFrame();
                 switch (state) {
                     case BLHELI32_FRAME_PENDING:
