@@ -960,7 +960,7 @@ enum {
     DSHOT_TRIGGER_ACTIVE = 1,
 };
 
-static uint32_t dshotTriggerTimestamp = 0;
+static timeUs_t dshotTriggerTimestamp = 0;
 static uint8_t dshotTriggerState = DSHOT_TRIGGER_WAIT;
 
 static uint8_t currentEsc = 0;
@@ -977,12 +977,12 @@ static FAST_CODE void blDataReceive(uint16_t c, void *data)
     }
 }
 
-static void sendDShotTelemetryReqeust(timeMs_t currentTimeMs)
+static void sendDShotTelemetryReqeust(timeUs_t currentTimeUs)
 {
     bufferPos = 0;
     bufferSize = BLHELI32_FRAME_SIZE;
 
-    dshotTriggerTimestamp = currentTimeMs;
+    dshotTriggerTimestamp = currentTimeUs;
 
 #if defined(USE_DSHOT)
     getMotorDmaOutput(currentEsc)->protocolControl.requestTelemetry = true;
@@ -1055,18 +1055,16 @@ static uint8_t blDecodeTelemetryFrame(void)
 
 static void blSensorProcess(timeUs_t currentTimeUs)
 {
-    const timeMs_t currentTimeMs = currentTimeUs / 1000;
-
     switch (dshotTriggerState) {
         case DSHOT_TRIGGER_WAIT:
-            if (currentTimeMs >= BLHELI32_BOOT_DELAY) {
+            if (currentTimeUs >= BLHELI32_BOOT_DELAY * 1000U) {
                 dshotTriggerState = DSHOT_TRIGGER_ACTIVE;
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
             }
             break;
 
         case DSHOT_TRIGGER_ACTIVE:
-            if (currentTimeMs < dshotTriggerTimestamp + BLHELI32_REQ_TIMEOUT) {
+            if (cmpTimeUs(currentTimeUs, dshotTriggerTimestamp) < BLHELI32_REQ_TIMEOUT * 1000) {
                 uint8_t state = blDecodeTelemetryFrame();
                 switch (state) {
                     case BLHELI32_FRAME_PENDING:
@@ -1076,14 +1074,14 @@ static void blSensorProcess(timeUs_t currentTimeUs)
                         FALLTHROUGH;
                     case BLHELI32_FRAME_COMPLETE:
                         blSelectNextEsc();
-                        sendDShotTelemetryReqeust(currentTimeMs);
+                        sendDShotTelemetryReqeust(currentTimeUs);
                         break;
                 }
             }
             else {
                 increaseDataAge(currentEsc);
                 blSelectNextEsc();
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
                 totalTimeoutCount++;
             }
             break;
