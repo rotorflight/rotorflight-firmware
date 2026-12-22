@@ -97,6 +97,18 @@ float pidGetOutput(int axis)
     return pid.data[axis].pidSum;
 }
 
+float pidGetSlowOutput(int axis)
+{
+    // P + I + F (feedforward and precomp), without the fast D and B terms
+    return pid.data[axis].P + pid.data[axis].I + pid.data[axis].F;
+}
+
+float pidGetYawInertiaPrecomp(void)
+{
+    // Main rotor inertia precomp in the yaw output, with direction
+    return pid.precomp.yawInertiaPrecomp;
+}
+
 float pidGetCollective(void)
 {
     return pid.collective;
@@ -110,6 +122,7 @@ const pidAxisData_t * pidGetAxisData(void)
 void INIT_CODE pidReset(void)
 {
     memset(pid.data, 0, sizeof(pid.data));
+    pid.precomp.yawInertiaPrecomp = 0;
 }
 
 void INIT_CODE pidResetAxisError(int axis)
@@ -953,6 +966,9 @@ static void pidApplyPrecomp(void)
 
     // Total precomp with direction
     const float totalPrecomp = (mainPrecomp + torquePrecomp) * masterGain;
+
+    // Inertia part of the yaw output, kept out of TTA (it reacts to the headspeed change TTA makes)
+    pid.precomp.yawInertiaPrecomp = torquePrecomp * masterGain;
 
     // Add to YAW feedforward
     pid.data[FD_YAW].F += totalPrecomp;

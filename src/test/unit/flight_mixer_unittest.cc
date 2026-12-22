@@ -40,6 +40,8 @@ extern "C" {
 
 // Inputs to the mixer, set by the tests
 static float pidOutput[3];
+static float pidSlowOutput[3];
+static float pidYawInertia;
 static float pidCollective;
 static float rcDeflection[4];
 static float governorOutput;
@@ -54,11 +56,26 @@ uint8_t armingFlags;
 float rcCommand[MAX_SUPPORTED_RC_CHANNEL_COUNT];
 
 float pidGetOutput(int axis) { return pidOutput[axis]; }
+float pidGetSlowOutput(int axis) { return pidSlowOutput[axis]; }
+float pidGetYawInertiaPrecomp(void) { return pidYawInertia; }
+float pidGetPidFrequency(void) { return 1000; }
 float pidGetCollective(void) { return pidCollective; }
 float getRcDeflection(int axis) { return rcDeflection[axis]; }
 float getThrottle(void) { return 0; }
 
-void  governorUpdate(void) {}
+// The governor runs inside mixerUpdate(), after the yaw input is set and before it is
+// replaced with tail throttle: sample the TTA inputs there, as the governor would.
+static float ttaThreshold;
+static float ttaDemand;
+static float ttaStart;
+static float tailDemand;
+
+void  governorUpdate(void)
+{
+    ttaDemand = getTailTorqueAssistDemand(ttaThreshold);
+    ttaStart = getTailTorqueAssistStart(ttaThreshold);
+    tailDemand = getTailMotorDemand();
+}
 float getGovernorOutput(void) { return governorOutput; }
 bool  isSpooledUp(void) { return spooledUp; }
 float getTTAIncrease(void) { return ttaIncrease; }
@@ -90,6 +107,9 @@ class MixerTest : public ::testing::Test {
         mixerConfigMutable()->collective_tilt_correction_neg = 0;
 
         for (auto &v : pidOutput) v = 0;
+        for (auto &v : pidSlowOutput) v = 0;
+        pidYawInertia = 0;
+        ttaThreshold = 0;
         for (auto &v : rcDeflection) v = 0;
         for (auto &v : wiggleAxis) v = 0;
         for (auto &v : rcCommand) v = 0;
@@ -112,6 +132,7 @@ class MixerTest : public ::testing::Test {
     void init()
     {
         mixerInit();
+        mixerInitFilters();
     }
 
     void setPid(float roll, float pitch, float yaw, float coll)
@@ -562,6 +583,155 @@ TEST_F(MixerTest, MotorizedTail)
     governorOutput = 0;
     mixerUpdate(0);
     EXPECT_NEAR(0, mixerGetInput(MIXER_IN_STABILIZED_YAW), EPS);
+}
+
+TEST_F(MixerTest, TailTorqueAssistStartPoint)
+{
+    mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_MOTORIZED;
+    mixerConfigMutable()->tail_motor_idle = 100;   // 10%
+    init();
+    governorOutput = 0.5f;
+
+    // Yaw with torque: tail throttle -0.2, TTA demand measured from the idle
+    setPid(0, 0, 0.2f, 0);
+    mixerUpdate(0);
+    EXPECT_NEAR(0.1f, ttaStart, EPS);
+    EXPECT_NEAR(0.3f, ttaDemand, EPS);
+    EXPECT_NEAR(-0.2f, tailDemand, EPS);
+
+    // Above the idle the tail stays in control: demand is negative
+    setPid(0, 0, -0.4f, 0);
+    mixerUpdate(0);
+    EXPECT_NEAR(-0.3f, ttaDemand, EPS);
+
+    // A threshold above the idle moves the start point up
+    ttaThreshold = 0.15f;
+    setPid(0, 0, 0.2f, 0);
+    mixerUpdate(0);
+    EXPECT_NEAR(0.15f, ttaStart, EPS);
+    EXPECT_NEAR(0.35f, ttaDemand, EPS);
+
+    // The center trim raises both the tail throttle and the start point
+    ttaThreshold = 0;
+    mixerConfigMutable()->tail_center_trim = 200;   // 20%
+    init();
+    mixerUpdate(0);
+    EXPECT_NEAR(0.2f, ttaStart, EPS);
+    EXPECT_NEAR(0.2f, ttaDemand, EPS);
+    EXPECT_NEAR(0, tailDemand, EPS);
+}
+
+TEST_F(MixerTest, TailTorqueAssistExcludesInertiaPrecomp)
+{
+    mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_MOTORIZED;
+    mixerConfigMutable()->tail_motor_idle = 100;
+    init();
+    governorOutput = 0.5f;
+
+    // Against torque: the tail motor gets the full yaw output,
+    // the release demand leaves the inertia precomp out
+    setPid(0, 0, -0.4f, 0);
+    pidYawInertia = -0.1f;
+    mixerUpdate(0);
+    EXPECT_NEAR(0.3f, tailDemand, EPS);
+    EXPECT_NEAR(0.4f, mixerGetInput(MIXER_IN_STABILIZED_YAW), EPS);
+
+    // With torque: the TTA demand leaves the inertia precomp out
+    setPid(0, 0, 0.3f, 0);
+    pidYawInertia = 0.1f;
+    mixerUpdate(0);
+    EXPECT_NEAR(0.1f - (-0.2f), ttaDemand, EPS);
+    EXPECT_NEAR(-0.2f, tailDemand, EPS);
+}
+
+TEST_F(MixerTest, TailTorqueAssistVariablePitch)
+{
+    // Pitch tail: TTA demand is the yaw input in the torque direction, no tail motor demand
+    mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_VARIABLE;
+    init();
+    setPid(0, 0, 0.2f, 0);
+    pidYawInertia = 0.1f;
+    mixerUpdate(0);
+    EXPECT_NEAR(0.2f, ttaDemand, EPS);
+    EXPECT_NEAR(0, tailDemand, EPS);
+}
+
+class MixerTailLeadTest : public MixerTest {
+  protected:
+    void setup(int lead)
+    {
+        mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_MOTORIZED;
+        mixerConfigMutable()->tail_motor_idle = 100;   // 10%
+        mixerConfigMutable()->tail_motor_lead = lead;
+        init();
+        governorOutput = 0.5f;
+        hold(0.9f, 100);
+    }
+
+    // Tail throttle from the slow (P+I+F) and full yaw output, CW main rotor
+    void step(float throttle)
+    {
+        pidOutput[PID_YAW] = -throttle;
+        pidSlowOutput[PID_YAW] = -throttle;
+        mixerUpdate(0);
+    }
+
+    void hold(float throttle, int n)
+    {
+        for (int i = 0; i < n; i++)
+            step(throttle);
+    }
+
+    // Ramp at rate per second for n PID cycles (1 kHz); returns the last throttle
+    float ramp(float from, float rate, int n)
+    {
+        float throttle = from;
+        for (int i = 0; i < n; i++) {
+            throttle += rate / 1000;
+            step(throttle);
+        }
+        return throttle;
+    }
+
+    float tail() { return mixerGetInput(MIXER_IN_STABILIZED_YAW); }
+};
+
+TEST_F(MixerTailLeadTest, OffByDefault)
+{
+    setup(0);
+    const float throttle = ramp(0.9f, -5, 100);
+    EXPECT_NEAR(throttle, tail(), EPS);
+}
+
+TEST_F(MixerTailLeadTest, FallingThrottleLeads)
+{
+    // lead 10: 0.01 throttle per unit/s beyond the 2/s deadband
+    setup(10);
+    const float throttle = ramp(0.9f, -5, 100);
+    EXPECT_NEAR(throttle + (-5 + 2) * 0.01f, tail(), 1e-3f);
+}
+
+TEST_F(MixerTailLeadTest, LeadIsLimitedToHalfTheMarginAboveIdle)
+{
+    setup(100);
+    const float throttle = ramp(0.9f, -5, 100);
+    EXPECT_NEAR(throttle - 0.5f * (throttle - 0.1f), tail(), EPS);
+}
+
+TEST_F(MixerTailLeadTest, SlowAndRisingChangesAreIgnored)
+{
+    setup(100);
+    float throttle = ramp(0.9f, -1, 100);   // inside the deadband
+    EXPECT_NEAR(throttle, tail(), EPS);
+    throttle = ramp(throttle, 2, 100);      // rising
+    EXPECT_NEAR(throttle, tail(), EPS);
+}
+
+TEST_F(MixerTailLeadTest, IdleIsStillApplied)
+{
+    setup(100);
+    ramp(0.3f, -5, 100);   // ends below idle
+    EXPECT_NEAR(0.1f, tail(), EPS);
 }
 
 TEST_F(MixerTest, BidirectionalTail)
