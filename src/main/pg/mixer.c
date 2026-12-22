@@ -42,6 +42,9 @@ PG_RESET_TEMPLATE(mixerConfig_t, mixerConfig,
     .collective_tilt_correction_neg = 10,
 );
 
+// MIXER_RULE_COUNT went from 32 to 48. The version is kept on purpose: a stored config with
+// the same version is copied as far as it fits (pgLoad()), so the 32 saved rules stay and the
+// new ones start empty, while a new version would drop every rule.
 PG_REGISTER_ARRAY(mixerRule_t, MIXER_RULE_COUNT, mixerRules, PG_GENERIC_MIXER_RULES, 0);
 
 PG_REGISTER_ARRAY_WITH_RESET_FN(mixerInput_t, MIXER_INPUT_COUNT, mixerInputs, PG_GENERIC_MIXER_INPUTS, 0);

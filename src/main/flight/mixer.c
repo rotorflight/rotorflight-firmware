@@ -207,6 +207,10 @@ bool isMixerOverrideActive(void)
     return false;
 }
 
+// The servo outputs end before the motors, and every output has a bit in a bitmap_t mapping
+STATIC_ASSERT(MIXER_SERVO_OFFSET + MAX_SUPPORTED_SERVOS <= MIXER_MOTOR_OFFSET, mixer_servos_overlap_motors);
+STATIC_ASSERT(MIXER_OUTPUT_COUNT <= 32, mixer_outputs_exceed_mapping_bits);
+
 bool mixerIsCyclicServo(uint8_t index)
 {
     return (mixer.cyclicMapping & BIT(MIXER_SERVO_OFFSET + index));

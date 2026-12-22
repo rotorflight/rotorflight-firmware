@@ -17,40 +17,59 @@
 
 #pragma once
 
+#include <math.h>
+
+#include "common/maths.h"
 #include "common/utils.h"
-#include "pg/pg.h"
 
-// SBUS has 18 channels, FBUS has 16 channels
+// Servo N is channel N on the wire: a bus output (SBUS, F.Bus) sends the same
+// finished servo output (flight/servos.c) that goes to PWM output N on boards
+// that have one.
+//
+// A channel is an 11-bit value. 1500us is 992 and one us is 1.6 steps, the
+// usual SBUS / F.Bus scale (1000us = 192, 2000us = 1792). The whole field,
+// 0-2047, is 880-2159us: the signal range of a servo sent on a bus.
+#define BUS_SERVO_VALUE_MAX        2047
+#define BUS_SERVO_VALUE_CENTER     992
+#define BUS_SERVO_VALUE_PER_US     1.6f
 
-// Bus servo defaults (S9-S26) - constrained to BUS_SERVO_MIN/MAX range
-#define DEFAULT_BUS_SERVO_MIN     -500
-#define DEFAULT_BUS_SERVO_MAX      500
-// Full mixer output (1.0) x scale = full travel (+-500us), same as PWM servos
-#define DEFAULT_BUS_SERVO_SCALE    500
-#define BUS_SERVO_MAX_SIGNAL       2000
-#define BUS_SERVO_MIN_SIGNAL       1000
+#define BUS_SERVO_MIN_SIGNAL       880
+#define BUS_SERVO_MAX_SIGNAL       2159
 
-// S1-S8 (indices 0-7) are PWM servos
-// S9-S26 (indices 8-25) are BUS servos for SBUS/FBUS
-#define BUS_SERVO_OFFSET 8
+// The channel value for a servo output in us
+static inline uint16_t busServoValue(float us)
+{
+    const long value = lrintf((us - 1500.0f) * BUS_SERVO_VALUE_PER_US) + BUS_SERVO_VALUE_CENTER;
+    return constrain(value, 0, BUS_SERVO_VALUE_MAX);
+}
 
+// Bus output channel count setting (sbus_out_channels, fbus_master_channels).
+// SBUS offers 8, 12 and 16; F.Bus 8, 16 and 24.
 typedef enum {
-    BUS_SERVO_SOURCE_MIXER = 0,
-    BUS_SERVO_SOURCE_RX = 1
-} busServoSourceType_e;
+    BUS_OUT_CHANNELS_8 = 0,
+    BUS_OUT_CHANNELS_12,
+    BUS_OUT_CHANNELS_16,
+    BUS_OUT_CHANNELS_24,
+    BUS_OUT_CHANNELS_COUNT
+} busOutChannels_e;
 
-typedef struct busServoConfig_s {
-    uint8_t sourceType[BUS_SERVO_CHANNELS];
-} busServoConfig_t;
+// Analog channel count (8, 12, 16 or 24) for a busOutChannels_e setting
+uint8_t busOutChannelCount(uint8_t setting);
 
-PG_DECLARE(busServoConfig_t, busServoConfig);
+// busOutChannels_e setting for a channel count, BUS_OUT_CHANNELS_COUNT if invalid
+uint8_t busOutChannelSetting(uint8_t count);
 
-// Bus servo output functions
-void setBusServoOutput(uint8_t channel, float value);
-uint16_t getBusServoOutput(uint8_t channel);
+// Servos a bus output with this many analog channels sends. The 16-channel
+// frame also has the two digital channels (CH17-18), on at 1500us and above,
+// taken from S17 and S18.
+uint8_t busOutServoCount(uint8_t channels);
 
-// Bus servo configuration helpers
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER) || defined(USE_BUS_SERVO)
+// Servos the configured bus outputs send (the larger if SBUS and F.Bus are
+// both set up), 0 without a bus output
+uint8_t getBusServoCount(void);
+
+// Whether a bus output (SBUS or F.Bus) is set up on a serial port
+#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
 bool hasBusServosConfigured(void);
 #else
 static inline bool hasBusServosConfigured(void) { return false; }
