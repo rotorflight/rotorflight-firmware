@@ -4064,10 +4064,11 @@ static void cliExit(const char *cmdName, char *cmdline)
 #ifdef USE_GPS
 static void cliGpsPassthrough(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
 
-    gpsEnablePassthrough(cliPort);
+    if (!gpsEnablePassthrough(cliPort)) {
+        cliPrintErrorLinef(cmdName, "GPS passthrough needs a GPS UART");
+    }
 }
 #endif
 

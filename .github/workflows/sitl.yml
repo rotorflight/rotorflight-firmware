@@ -46,6 +46,9 @@ jobs:
     - name: ESC check
       run: python3 src/utils/sitl/esc/esc_check.py obj/main/rotorflight_SITL.elf
 
+    - name: CRSF sensors GPS check
+      run: python3 src/utils/sitl/crsf_sensors_gps_check.py obj/main/rotorflight_SITL.elf
+
     - name: Check out the flight models
       uses: actions/checkout@v4
       with:
