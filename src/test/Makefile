@@ -601,6 +601,9 @@ fbus_sensor_unittest_SRC := \
 fbus_sensor_unittest_DEFINES := \
         USE_FBUS_MASTER=
 
+sbus2_esc_unittest_SRC := \
+        $(USER_DIR)/sensors/sbus2_esc.c
+
 setpoint_unittest_SRC := \
         $(USER_DIR)/flight/setpoint.c \
 		$(USER_DIR)/build/debug.c \
