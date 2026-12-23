@@ -1,3 +1,5 @@
+#include <array>
+
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -16,7 +18,8 @@ bool isSpooledUp(void) { return true; }
 float pidGetPidFrequency() { return 1000; }
 float pidGetDT() { return 1 / pidGetPidFrequency(); }
 void airborneInit(void) {}
-void airborneUpdate(const float[4]) {}
+static float airborneCollective;
+void airborneUpdate(const float rc[4]) { airborneCollective = rc[3]; }
 PG_REGISTER(rcControlsConfig_t, rcControlsConfig, PG_RC_CONTROLS_CONFIG, 0);
 
 // We don't convert to any rates. The test focuses on normalized value (-1, 1).
@@ -103,4 +106,63 @@ TEST_F(SetpointBoostTest, Boost90)
 
     std::cout << "Boost 90: " << settle_time << ", " << overshoot_time << ", "
               << overshoot << std::endl;
+}
+
+class CollectiveCurveTest : public SetpointBoostTest {
+  public:
+    void SetCurve(std::array<int, COLLECTIVE_CURVE_POINTS> points)
+    {
+        for (int i = 0; i < COLLECTIVE_CURVE_POINTS; i++)
+            controlRateProfile.collective_curve[i] = points[i];
+        SetBoostParam(0, 0);
+    }
+    void TearDown() override
+    {
+        SetCurve({});
+        SetpointBoostTest::TearDown();
+    }
+    // Settled collective setpoint. Checks that the liftoff detection sees the
+    // curve output, and that the other axes do not.
+    float Collective(float stick)
+    {
+        EXPECT_CALL(mock, getRcDeflection(testing::_))
+            .WillRepeatedly(testing::Return(0));
+        EXPECT_CALL(mock, getRcDeflection(3))
+            .WillRepeatedly(testing::Return(stick));
+        for (int i = 0; i < 2000; ++i) {
+            setpointUpdate();
+        }
+        EXPECT_NEAR(airborneCollective, getSetpoint(3), 1e-3);
+        EXPECT_NEAR(getSetpoint(0), 0, 1e-3);
+        return getSetpoint(3);
+    }
+};
+
+TEST_F(CollectiveCurveTest, LinearPassesStickThrough)
+{
+    SetCurve({-100, -75, -50, -25, 0, 25, 50, 75, 100});
+    for (float stick : {-1.0f, -0.9f, -0.3f, 0.0f, 0.1f, 0.6f, 1.0f}) {
+        EXPECT_NEAR(Collective(stick), stick, 1e-3);
+    }
+}
+
+TEST_F(CollectiveCurveTest, AsymmetricCurve)
+{
+    SetCurve({-83, -60, -40, -20, 10, 30, 50, 75, 100});
+    EXPECT_NEAR(Collective(-1.0f), -0.83f, 1e-3);
+    EXPECT_NEAR(Collective(-0.75f), -0.60f, 1e-3);
+    EXPECT_NEAR(Collective(-0.125f), -0.05f, 1e-3);
+    EXPECT_NEAR(Collective(0.0f), 0.10f, 1e-3);
+    EXPECT_NEAR(Collective(0.875f), 0.875f, 1e-3);
+    EXPECT_NEAR(Collective(1.0f), 1.0f, 1e-3);
+}
+
+TEST_F(CollectiveCurveTest, LimitsStickAndPoints)
+{
+    // -128 and 127 can be stored from the CLI
+    SetCurve({-128, -75, -50, -25, 0, 25, 50, 75, 127});
+    EXPECT_NEAR(Collective(-1.0f), -1.0f, 1e-3);
+    EXPECT_NEAR(Collective(1.0f), 1.0f, 1e-3);
+    EXPECT_NEAR(Collective(1.5f), 1.0f, 1e-3);
+    EXPECT_NEAR(Collective(-1.5f), -1.0f, 1e-3);
 }

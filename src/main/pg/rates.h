@@ -37,6 +37,8 @@ typedef enum {
 
 #define MAX_RATE_PROFILE_NAME_LENGTH 8
 
+#define COLLECTIVE_CURVE_POINTS 9
+
 typedef struct controlRateConfig_s {
     char profileName[MAX_RATE_PROFILE_NAME_LENGTH + 1];
 
@@ -61,6 +63,8 @@ typedef struct controlRateConfig_s {
     uint8_t yaw_dynamic_deadband_gain;
     uint8_t yaw_dynamic_deadband_cutoff;
     uint8_t yaw_dynamic_deadband_filter;
+
+    int8_t collective_curve[COLLECTIVE_CURVE_POINTS];   // stick to collective, -100..100%
 
 } controlRateConfig_t;
 
