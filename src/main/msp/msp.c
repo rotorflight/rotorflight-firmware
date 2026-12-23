@@ -1748,6 +1748,12 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, currentControlRateProfile->cyclic_polar);
         break;
 
+    case MSP2_GET_COLLECTIVE_CURVE:
+        for (int i = 0; i < COLLECTIVE_CURVE_POINTS; i++) {
+            sbufWriteS8(dst, currentControlRateProfile->collective_curve[i]);
+        }
+        break;
+
     case MSP_PID_TUNING:
         for (int i = 0; i < PID_AXIS_COUNT; i++) {
             sbufWriteU16(dst, currentPidProfile->pid[i].P);
@@ -3230,6 +3236,17 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         }
         if (sbufBytesRemaining(src) >= 1) {
             currentControlRateProfile->cyclic_polar = sbufReadU8(src);
+        }
+        loadControlRateProfile();
+        tuneAdvisorTuneChanged();
+        break;
+
+    case MSP2_SET_COLLECTIVE_CURVE:
+        if (dataSize != COLLECTIVE_CURVE_POINTS) {
+            return MSP_RESULT_ERROR;
+        }
+        for (int i = 0; i < COLLECTIVE_CURVE_POINTS; i++) {
+            currentControlRateProfile->collective_curve[i] = constrain(sbufReadS8(src), -100, 100);
         }
         loadControlRateProfile();
         tuneAdvisorTuneChanged();

@@ -25,6 +25,7 @@ the APIs or flight performance.
 - FrSky XACT servo programming over the F.Bus master link, ported from WingFlight (#518)
 - Goosky ESC telemetry protocol: `esc_sensor_protocol = GOOSKY` (16), an alias for `BLHELI32` since Goosky ESCs run AM32 firmware
 - New `SYSTEM_STATUS` (120; S.Port `0x5140`, CRSF `0x1230`) and `SYSTEM_CONFIG` (121; S.Port `0x5141`, CRSF `0x1231`) telemetry sensors pack FC status, governor and rescue state, profiles and config flags into two bitfields for radio dashboards; layout in `src/main/telemetry/status.h`. Existing sensors are unchanged. Both are added to the default `telemetry_sensors` (`PG_TELEMETRY_CONFIG` v8)
+- Collective curve in the rate profile: `collective_curve`, nine points from full negative to full positive stick, in % of full stick. Applied to the stick before the collective rate and expo; the default is linear and changes nothing (`PG_CONTROL_RATE_PROFILES` v5)
 
 ## Bug Fixes
 
@@ -65,6 +66,10 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_SRXL2_ESC_CONFIG / MSP2_SET_SRXL2_ESC_CONFIG
 
 - new, 0x5F16 / 0x5F17: the SRXL2 ESC settings (`pg/srxl2_esc.h`): payload version (U8, 1), `throttle_rate_hz` (U16), `telem_interval_frames` (U8), `motor2_channel` (U8, 0 = off, 2..32); the SET variant takes the same fields without the version byte. The throttle rate is applied through `motor_pwm_rate`, which the driver follows and adopts at runtime (capped at 250 Hz while the ESC is active), so GET returns the rate in effect; the other two are read at driver init and need a save and reboot (#537)
+
+### MSP2_GET_COLLECTIVE_CURVE / MSP2_SET_COLLECTIVE_CURVE
+
+- new, 0x5F18 / 0x5F19: `collective_curve` of the active rate profile, 9 x S8 (-100..100%), from full negative to full positive stick. SET takes exactly 9 bytes, limits each point to +-100 and applies at once. Older firmware answers with an error
 
 ### MSP_PID_PROFILE / MSP_SET_PID_PROFILE
 

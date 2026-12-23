@@ -61,3 +61,8 @@
 #define MSP2_GET_SRXL2_ESC_CONFIG           0x5F16
 #define MSP2_SET_SRXL2_ESC_CONFIG           0x5F17
 
+// Collective curve of the active rate profile (pg/rates.h): stick to collective,
+// evenly spaced points from full negative to full positive stick, S8 each, in %.
+#define MSP2_GET_COLLECTIVE_CURVE           0x5F18
+#define MSP2_SET_COLLECTIVE_CURVE           0x5F19
+
