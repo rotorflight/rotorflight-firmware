@@ -1,0 +1,59 @@
+name: CH32H417 Release
+
+on:
+  push:
+    tags:
+      - "ch32/*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set build variables
+        id: build
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#ch32/}"
+          MAJOR="$(awk '/^#define FC_VERSION_MAJOR / { print $3 }' src/main/build/version.h)"
+          MINOR="$(awk '/^#define FC_VERSION_MINOR / { print $3 }' src/main/build/version.h)"
+          PATCH="$(awk '/^#define FC_VERSION_PATCH_LEVEL / { print $3 }' src/main/build/version.h)"
+          BASE_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+
+          if [[ "$VERSION" != "$BASE_VERSION" ]]; then
+            echo "Tag version '$VERSION' must exactly match firmware version '$BASE_VERSION'." >&2
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install CH32 compiler
+        run: make ch32_sdk_install
+
+      - name: Build CH32H417 HEX
+        run: make TARGET=CH32H417 FLASH_CONFIG_ERASE=yes
+
+      - name: Rename and verify HEX output
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          mv "obj/rotorflight_${VERSION}_CH32H417.hex" "obj/rotorflight_${VERSION}-CH32H41x.hex"
+          test -s "obj/rotorflight_${VERSION}-CH32H41x.hex"
+
+      - name: Create CH32H417 prerelease
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.build.outputs.tag }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          gh release create "$TAG" --prerelease \
+            --title "Rotorflight CH32H41x $VERSION" \
+            --notes "CH32H41x firmware build for Rotorflight $VERSION. Confirm this image matches your flight controller hardware before programming." \
+            "obj/rotorflight_${VERSION}-CH32H41x.hex"
