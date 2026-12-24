@@ -3080,18 +3080,25 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         uint8_t dstProfileIndex = sbufReadU8(src);
         uint8_t srcProfileIndex = sbufReadU8(src);
         if (value == 0) {
-            pidCopyProfile(dstProfileIndex, srcProfileIndex);
+            if (!pidCopyProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentPidProfileIndex()) {
                 changePidProfile(dstProfileIndex);
             }
         }
         else if (value == 1) {
-            copyControlRateProfile(dstProfileIndex, srcProfileIndex);
+            if (!copyControlRateProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentControlRateProfileIndex()) {
               changeControlRateProfile(dstProfileIndex);
             }
+        }
+        else {
+            return MSP_RESULT_ERROR;
         }
         break;
 
