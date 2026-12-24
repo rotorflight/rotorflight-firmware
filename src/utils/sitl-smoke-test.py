@@ -11,10 +11,11 @@ Runs the SITL executable in a fresh temporary directory and checks, in order:
   3. CLI: an ARM switch on AUX1 is set and saved (the save ends the process)
   4. with a level FDM feed on UDP 9003 and RC frames over MSP RX:
      the accelerometer calibrates, all arming blockers clear, the switch arms,
-     full throttle drives motor 1 on the UDP 9002 output, the switch disarms
+     full throttle drives motor 1 on the UDP 9002 output, MSP_REBOOT is refused
+     while armed, the switch disarms
   5. CRSF on UART2 (TCP 5762), configured through the CLI: RC frames clear RXLOSS,
      the firmware's CRSF telemetry arrives with valid CRCs, the CRSF switch arms
-     and disarms
+     and disarms, MSP_REBOOT over CRSF telemetry is refused while armed
   6. with FDM packets sent in bursts (a stalling sender), the firmware clock
      still follows real time
   7. lockstep (SITL_LOCKSTEP=1): each 250 us FDM step gets one output packet,
@@ -28,6 +29,7 @@ SITL_LOOP_SLEEP_US is passed through to the SITL (see target/SITL/target.c).
 """
 
 import os
+import queue
 import shutil
 import socket
 import struct
@@ -51,6 +53,7 @@ def uart_port(n):
 MSP_API_VERSION = 1
 MSP_FC_VARIANT = 2
 MSP_BOARD_INFO = 4
+MSP_REBOOT = 68
 MSP_STATUS = 101
 MSP_SET_RAW_RC = 200
 MSP_ACC_CALIBRATION = 205
@@ -70,6 +73,10 @@ def rc_frame(throttle, aux1):
 
 class Failure(Exception):
     pass
+
+
+class Rejected(Failure):
+    """The firmware answered an MSP command with an error."""
 
 
 def log(msg):
@@ -145,7 +152,7 @@ class Msp:
                 size = buf[i + 3]
                 if len(buf) >= i + 6 + size:
                     if buf[i + 2:i + 3] == b"!":
-                        raise Failure("MSP command %d rejected" % cmd)
+                        raise Rejected("MSP command %d rejected" % cmd)
                     return buf[i + 5:i + 5 + size]
         raise Failure("no MSP reply to command %d within 3 s" % cmd)
 
@@ -273,7 +280,23 @@ class CrsfRadio(threading.Thread):
         self.channels = rc_frame(1000, 1000)
         self.frames = 0
         self.bad_crc = 0
+        self.outbox = queue.Queue()
+        self.msp_replies = queue.Queue()
         self.running = True
+
+    def msp_rejected(self, cmd, timeout=3.0):
+        """Send an MSPv1 command without payload; True if the reply is an error."""
+        body = bytes([0x7A, 0xC8, 0xEA, 0x30, 0, cmd])      # request, to FC, from radio, v1 start
+        self.outbox.put(bytes([0xC8, len(body) + 1]) + body + bytes([crc8_dvb_s2(body)]))
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                status, reply_cmd = self.msp_replies.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if reply_cmd == cmd:
+                return bool(status & 0x80)
+        raise Failure("CRSF: no reply to MSP command %d within %.0f s" % (cmd, timeout))
 
     def run(self):
         buf = b""
@@ -283,6 +306,8 @@ class CrsfRadio(threading.Thread):
                 if time.monotonic() >= next_tx:
                     self.sock.sendall(crsf_rc_frame(self.channels))
                     next_tx += 0.02
+                if not self.outbox.empty():
+                    self.sock.sendall(self.outbox.get())
                 data = self.sock.recv(4096)
                 if not data:
                     return
@@ -301,6 +326,8 @@ class CrsfRadio(threading.Thread):
                 frame, buf = buf[:size + 2], buf[size + 2:]
                 if crc8_dvb_s2(frame[2:-1]) == frame[-1]:
                     self.frames += 1
+                    if frame[2] == 0x7B and len(frame) > 8:     # MSP response
+                        self.msp_replies.put((frame[5], frame[7]))
                 else:
                     self.bad_crc += 1
 
@@ -379,6 +406,18 @@ def run(elf, rundir):
         log("PASS full throttle: motor 1 = %.3f, %d output packets of %d bytes"
             % (motors[0], outputs.count, len(outputs.latest)))
 
+        for payload in (b"", b"\0", b"\1"):       # default, firmware, ROM bootloader
+            try:
+                msp.request(MSP_REBOOT, payload)
+                raise Failure("MSP_REBOOT %r accepted while armed" % payload)
+            except Rejected:
+                pass
+        armed, flags = hold(msp, 2000, 1900, 0.5)
+        motors = outputs.motors()
+        if not armed or not motors or motors[0] < 0.9:
+            raise Failure("MSP_REBOOT while armed: armed=%s motors=%s" % (armed, motors))
+        log("PASS MSP_REBOOT refused while armed, motor 1 = %.3f" % motors[0])
+
         armed, flags = hold(msp, 1000, 1000, 1.0)
         motors = outputs.motors()
         if armed or not motors or motors[0] != 0:
@@ -439,6 +478,13 @@ def run(elf, rundir):
         armed, flags = msp.status()
         if not armed:
             raise Failure("CRSF switch on, not armed: %s" % flags)
+        if not radio.msp_rejected(MSP_REBOOT):
+            raise Failure("CRSF: MSP_REBOOT accepted while armed")
+        time.sleep(0.5)
+        armed, flags = msp.status()
+        if not armed:
+            raise Failure("CRSF: disarmed after MSP_REBOOT: %s" % flags)
+        log("PASS CRSF: MSP_REBOOT refused while armed")
         radio.channels = rc_frame(1000, 1000)
         time.sleep(1.0)
         armed, flags = msp.status()
