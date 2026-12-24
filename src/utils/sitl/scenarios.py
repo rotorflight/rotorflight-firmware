@@ -448,9 +448,9 @@ def scenario_copyprofile(elf):
         pilot.request(MSP_SELECT_SETTING, bytes([0x80 | profile]))
         return pilot.request(MSP_RC_TUNING)[1]
 
-    def copy(kind, dst, src):
-        """False for an error reply."""
-        return pilot.request_v2(MSP_COPY_PROFILE, bytes([kind, dst, src])) is not None
+    def copy(*payload):
+        """Request with the payload {type, dst, src}. False for an error reply."""
+        return pilot.request_v2(MSP_COPY_PROFILE, bytes(payload)) is not None
 
     try:
         status = pilot.request(smoke.MSP_STATUS)    # the profile counts are bytes 24 (PID) and 26 (rate)
@@ -461,6 +461,8 @@ def scenario_copyprofile(elf):
                                         % (name, src, dst, count))
             if copy(2 + kind, 1, 0):
                 raise smoke.Failure("copyprofile: profile type %d acknowledged" % (2 + kind))
+            if copy(kind, 1):    # the source index must not come from the request before, where it was 0
+                raise smoke.Failure("copyprofile: %s copy request of 2 bytes acknowledged" % name)
             if (read(0), read(1)) != (41, 61):
                 raise smoke.Failure("copyprofile: %s profiles changed by a refused copy: %d, %d"
                                     % (name, read(0), read(1)))
