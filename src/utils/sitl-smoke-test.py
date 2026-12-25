@@ -54,6 +54,7 @@ MSP_BOARD_INFO = 4
 MSP_STATUS = 101
 MSP_SET_RAW_RC = 200
 MSP_ACC_CALIBRATION = 205
+MSP_SET_PASSTHROUGH = 245
 MSP_RTC = 247
 
 ARMING_FLAG_NAMES = [
@@ -371,6 +372,17 @@ def run(elf, rundir):
         if not armed:
             raise Failure("switch on, not armed: %s" % flags)
         log("PASS armed")
+
+        # To UART2, which would block the main loop; and the ESC 4-way interface
+        for payload in (bytes([0xFD, 1]), b""):
+            try:
+                msp.request(MSP_SET_PASSTHROUGH, payload)
+            except Failure as e:
+                if "rejected" not in str(e):
+                    raise
+            else:
+                raise Failure("MSP_SET_PASSTHROUGH %r accepted while armed" % payload)
+        log("PASS MSP_SET_PASSTHROUGH refused while armed")
 
         armed, flags = hold(msp, 2000, 1900, 1.5)
         motors = outputs.motors()
