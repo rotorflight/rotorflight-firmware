@@ -23,6 +23,7 @@ the APIs or flight performance.
 - GHOST, RX_PPM and RX_PARALLEL_PWM removed from unified targets to free flash (#514)
 - Tune advisor: in-flight rate-loop statistics per axis over MSP, for tuning advice on the radio (#523)
 - FrSky XACT servo programming over the F.Bus master link, ported from WingFlight (#518)
+- AUX channel names: up to 12 characters per AUX channel, to note what a switch is for; CLI `auxname <channel> <name>` (channel 1 is AUX1, `-` clears), kept by `diff` and `dump`
 - Goosky ESC telemetry protocol: `esc_sensor_protocol = GOOSKY` (16), an alias for `BLHELI32` since Goosky ESCs run AM32 firmware
 - New `SYSTEM_STATUS` (120; S.Port `0x5140`, CRSF `0x1230`) and `SYSTEM_CONFIG` (121; S.Port `0x5141`, CRSF `0x1231`) telemetry sensors pack FC status, governor and rescue state, profiles and config flags into two bitfields for radio dashboards; layout in `src/main/telemetry/status.h`. Existing sensors are unchanged. Both are added to the default `telemetry_sensors` (`PG_TELEMETRY_CONFIG` v8)
 
@@ -65,6 +66,10 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_SRXL2_ESC_CONFIG / MSP2_SET_SRXL2_ESC_CONFIG
 
 - new, 0x5F16 / 0x5F17: the SRXL2 ESC settings (`pg/srxl2_esc.h`): payload version (U8, 1), `throttle_rate_hz` (U16), `telem_interval_frames` (U8), `motor2_channel` (U8, 0 = off, 2..32); the SET variant takes the same fields without the version byte. The throttle rate is applied through `motor_pwm_rate`, which the driver follows and adopts at runtime (capped at 250 Hz while the ESC is active), so GET returns the rate in effect; the other two are read at driver init and need a save and reboot (#537)
+
+### MSP2_GET_AUX_CHANNEL_NAMES / MSP2_SET_AUX_CHANNEL_NAME
+
+- new, 0x5F1A / 0x5F1B: the AUX channel names. GET returns the channel count (U8, 13), the name length (U8, 12), then 12 zero-padded ASCII bytes per channel. SET takes the channel (U8, 0 = AUX1) and up to 12 bytes of name; no bytes clears it. A longer name, a character outside printable ASCII or a `#` is refused
 
 ### MSP_PID_PROFILE / MSP_SET_PID_PROFILE
 
