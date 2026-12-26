@@ -42,6 +42,7 @@ the APIs or flight performance.
 - `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
 - `MSP_COPY_PROFILE` replies with an error when nothing is copied: a profile index the board does not have, a profile onto itself, or an unknown profile type. These were acknowledged before. A request shorter than three bytes is refused too (#563)
 - BEC temperature (Blackbox `Tbec`, telemetry sensor `BEC_TEMP`, SRXL and SBUS2 ESC telemetry) is only reported when the ESC sends one, otherwise it is 0: Hobbywing V4 showed the capacitor, FLYROTOR the motor and the FrSky RPM sensor its second temperature there. `ESC1_TEMP2` still has these values (#654)
+- XDFLY, OMPHOBBY and ZTW ESC telemetry times out like the other ESC protocols: when the ESC stops sending, voltage and current drop to 0 after about 5 seconds instead of keeping the last values (#655)
 
 ## Flight Performance
 

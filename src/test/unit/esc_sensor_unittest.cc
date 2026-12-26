@@ -17,8 +17,8 @@
 
 /*
  * ESC telemetry frames, from the serial port to escSensorData_t: which
- * protocols report a BEC temperature. temperature2 is the second temperature
- * of the ESC, whatever it measures.
+ * protocols report a BEC temperature, and the data age when the frames stop.
+ * temperature2 is the second temperature of the ESC, whatever it measures.
  */
 
 #include <stdint.h>
@@ -72,6 +72,7 @@ static serialPort_t testPort;
 static serialPortConfig_t testPortConfig;
 static serialReceiveCallbackPtr testCallback;
 static std::deque<uint8_t> testRx;
+static frame_t testReply;       // sent by the ESC after the next request
 
 extern "C" {
 timeUs_t micros(void) { return testTimeUs; }
@@ -101,7 +102,17 @@ uint8_t serialRead(serialPort_t *)
     testRx.pop_front();
     return c;
 }
-void serialWriteBuf(serialPort_t *, const uint8_t *, int) {}
+void serialWriteBuf(serialPort_t *, const uint8_t *data, int count)
+{
+    // half duplex: the request is received too
+    for (int i = 0; i < count; i++) {
+        testCallback(data[i], NULL);
+    }
+    for (uint8_t c : testReply) {
+        testCallback(c, NULL);
+    }
+    testReply.clear();
+}
 }
 
 static const escSensorData_t *receive(uint8_t protocol, const frame_t &frame)
@@ -223,3 +234,95 @@ TEST(EscSensorTest, OpenYgeBecTemperature)
     EXPECT_EQ(380, data->temperature2);
     EXPECT_EQ(380, data->bec_temperature);
 }
+
+// XDFLY, OMPHOBBY and ZTW share one implementation and differ in the sync byte
+// of the parameter frames
+typedef struct {
+    uint8_t protocol;
+    uint8_t sync;
+    bool halfDuplex;
+} xdflyVariant_t;
+
+class XdflyTimeoutTest : public ::testing::TestWithParam<xdflyVariant_t> {
+protected:
+    virtual void SetUp()
+    {
+        escSensorConfigMutable()->protocol = GetParam().protocol;
+        escSensorConfigMutable()->halfDuplex = GetParam().halfDuplex;
+        ASSERT_TRUE(escSensorInit());
+
+        if (GetParam().halfDuplex) {
+            testReply = handshakeReply(GetParam().sync);
+        }
+        run(100);
+        ASSERT_TRUE(testReply.empty()) << "no handshake request";
+    }
+
+    static void run(int ms)
+    {
+        for (int i = 0; i < ms; i += 4) {
+            testTimeUs += 4000;
+            escSensorProcess(testTimeUs);
+        }
+    }
+
+    static frame_t handshakeReply(uint8_t sync)
+    {
+        frame_t frame = { sync, 8, 0xCD, 0x00, 0x55, 0x55 };
+        uint16_t crc = 0xFFFF;
+        for (uint8_t c : frame) {
+            crc ^= c;
+            for (int i = 0; i < 8; i++) {
+                crc = (crc & 1) ? (crc >> 1) ^ 0xA001 : crc >> 1;
+            }
+        }
+        frame.push_back(crc >> 8);
+        frame.push_back(crc & 0xFF);
+        return frame;
+    }
+
+    static void telemetry(void)
+    {
+        frame_t frame(32, 0);
+        frame[0] = 0xDD;        // sync
+        frame[1] = 1;           // version
+        frame[2] = 32;          // frame length
+        frame[4] = 252;         // voltage
+        for (uint8_t c : frame) {
+            testCallback(c, NULL);
+        }
+    }
+};
+
+TEST_P(XdflyTimeoutTest, DataAgesWhenTheEscGoesSilent)
+{
+    const escSensorData_t *data = getEscSensorData(0);
+
+    for (int i = 0; i < 40; i++) {
+        telemetry();
+        run(100);
+        ASSERT_EQ(0, data->age);
+        ASSERT_EQ(25200U, data->voltage);
+    }
+
+    // a short gap keeps the data valid
+    run(2000);
+    EXPECT_GT(data->age, 0);
+    EXPECT_LE(data->age, ESC_BATTERY_AGE_MAX);
+
+    run(4000);
+    EXPECT_GT(data->age, ESC_BATTERY_AGE_MAX);
+
+    // valid again with the next frame
+    telemetry();
+    run(100);
+    EXPECT_EQ(0, data->age);
+}
+
+INSTANTIATE_TEST_SUITE_P(EscSensorTest, XdflyTimeoutTest, ::testing::Values(
+    xdflyVariant_t { ESC_SENSOR_PROTO_XDFLY, 0xA5, false },
+    xdflyVariant_t { ESC_SENSOR_PROTO_XDFLY, 0xA5, true },
+    xdflyVariant_t { ESC_SENSOR_PROTO_OMPHOBBY, 0xA4, false },
+    xdflyVariant_t { ESC_SENSOR_PROTO_OMPHOBBY, 0xA4, true },
+    xdflyVariant_t { ESC_SENSOR_PROTO_ZTW, 0xA3, false },
+    xdflyVariant_t { ESC_SENSOR_PROTO_ZTW, 0xA3, true }));
