@@ -37,6 +37,12 @@ typedef enum {
     GOV_STATE_BYPASS,
 } govState_e;
 
+typedef enum {
+    ROTOR_POWER_OFF = 0,    // Disarmed, throttle off, hold or idle
+    ROTOR_POWER_LOW,        // Driven, but not enough to tell: early spoolup, dip in the throttle curve
+    ROTOR_POWER_ON,         // Enough throttle to fly
+} rotorPower_e;
+
 typedef struct {
     int32_t    pidTerms[4];
     int32_t    pidSum;
@@ -64,6 +70,8 @@ float getSpoolUpRatio(void);
 float getTTAIncrease(void);
 
 bool isSpooledUp(void);
+
+rotorPower_e getRotorPower(void);
 
 ADJFUN_DECLARE(GOV_GAIN)
 ADJFUN_DECLARE(GOV_P_GAIN)

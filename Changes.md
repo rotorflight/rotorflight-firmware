@@ -51,6 +51,10 @@ the APIs or flight performance.
 - XDFLY, OMPHOBBY and ZTW ESC telemetry times out like the other ESC protocols: when the ESC stops sending, voltage and current drop to 0 after about 5 seconds instead of keeping the last values (#655)
 - `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
 - No endless restart after a firmware update on a board that still has its untouched default settings: when the stored version of a parameter group had changed, the new defaults were not written and every start reset the board again
+- A fast descent with quiet sticks is no longer taken for a landing: the landing conditions must hold for 2 seconds. Disarm, throttle off, throttle hold and idle still land at once
+- The I-terms are no longer cleared in mid-air when a takeoff is detected again; roll and pitch are cleared at the first takeoff after arming only, yaw is kept
+- Takeoff and landing detection without the governor (`gov_mode` `NONE` and `LIMIT`): takeoff needs more than 20% throttle (was 33%), and a dip in the throttle curve is no longer taken for a landing
+- Blackbox header has `rc_threshold`, `airborne_mode`, `airborne_threshold` (gyro, acc) and `gov_mode`
 
 ## Flight Performance
 

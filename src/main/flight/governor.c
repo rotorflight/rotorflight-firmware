@@ -65,6 +65,9 @@
 // Motor constant K filter
 #define GOV_RPM_K_CUTOFF                0.05f
 
+// Throttle that can fly the heli when the headspeed is governed elsewhere
+#define GOV_EXTERNAL_FLIGHT_THROTTLE    0.20f
+
 
 //// Internal Data
 
@@ -354,6 +357,37 @@ bool isSpooledUp(void)
     }
 
     return false;
+}
+
+/*
+ * Rotor power as seen by the takeoff and landing detection.
+ *
+ * Without the governor (modes NONE and LIMIT) there is no state to look at, only
+ * the throttle. An external governor may fly on a low throttle, and a throttle
+ * curve may dip in flight, so only throttle off means that the power is cut.
+ */
+rotorPower_e getRotorPower(void)
+{
+    if (!ARMING_FLAG(ARMED))
+        return ROTOR_POWER_OFF;
+
+    if (gov.govMode > GOV_MODE_LIMIT) {
+        switch (gov.state)
+        {
+            case GOV_STATE_THROTTLE_OFF:
+            case GOV_STATE_THROTTLE_HOLD:
+            case GOV_STATE_THROTTLE_IDLE:
+                return ROTOR_POWER_OFF;
+
+            default:
+                return isSpooledUp() ? ROTOR_POWER_ON : ROTOR_POWER_LOW;
+        }
+    }
+
+    if (isThrottleOff())
+        return ROTOR_POWER_OFF;
+
+    return (gov.throttleOutput > GOV_EXTERNAL_FLIGHT_THROTTLE) ? ROTOR_POWER_ON : ROTOR_POWER_LOW;
 }
 
 

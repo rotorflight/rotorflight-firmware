@@ -336,3 +336,55 @@ TEST_F(GovernorDirectTest, BypassRemainsCurveDriven)
         EXPECT_NEAR(test.output, getGovernorOutput(), 1e-6f);
     }
 }
+
+TEST_F(GovernorDirectTest, RotorPowerFollowsTheStateInDirectMode)
+{
+    ASSERT_NO_FATAL_FAILURE(InitDisarmed());
+    EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+    // An external governor may fly on less than a third of the throttle
+    ASSERT_NO_FATAL_FAILURE(EnterActive(0.30f));
+    EXPECT_EQ(ROTOR_POWER_ON, getRotorPower());
+    input.throttleOff = true;
+    input.throttle = 0;
+    Update();
+    EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+}
+
+TEST_F(GovernorDirectTest, RotorPowerFollowsTheThrottleWithoutGovernor)
+{
+    for (const auto mode : {GOV_MODE_NONE, GOV_MODE_LIMIT}) {
+        SCOPED_TRACE(mode);
+        governorConfigMutable()->gov_mode = mode;
+        input.throttleOff = true;
+        input.throttle = 0;
+        armingFlags = 0;
+        governorInit(&profile);
+        Update();
+        EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+
+        armingFlags = ARMED;
+        Update();
+        EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+
+        input.throttleOff = false;
+        input.throttle = 0.30f;
+        Update();
+        EXPECT_EQ(ROTOR_POWER_ON, getRotorPower());
+
+        // Dip in the throttle curve: not enough for a takeoff, but no power cut
+        input.throttle = 0.15f;
+        Update();
+        EXPECT_EQ(ROTOR_POWER_LOW, getRotorPower());
+
+        input.throttleOff = true;
+        input.throttle = 0;
+        Update();
+        EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+
+        armingFlags = 0;
+        input.throttleOff = false;
+        input.throttle = 0.80f;
+        Update();
+        EXPECT_EQ(ROTOR_POWER_OFF, getRotorPower());
+    }
+}
