@@ -24,6 +24,9 @@ Scenarios:
   tuneadvisor  MSP2_GET_TUNE_ADVISOR after flying on PID/rate profile 2 and landing on profile
              1: the flight on profile 2 is still there, with its own profiles and gains; an
              edit of the profile flown drops it. The gyro answers the roll stick directly
+  copyprofile  MSP_COPY_PROFILE, PID and rate profiles: a copy that is not done (a profile the
+             board does not have, a profile onto itself, an unknown profile type) gets an error
+             reply and changes nothing; a copy from profile 1 to profile 2 is done
 """
 
 import importlib.util
@@ -42,7 +45,9 @@ smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
 
 MSP_SELECT_SETTING = 210
+MSP_COPY_PROFILE = 183
 MSP_FREQ_SENSOR_STATUS = 168
+MSP_RC_TUNING = 111
 MSP_PID_TUNING, MSP_SET_PID_TUNING = 112, 202
 MSP2_GET_TUNE_ADVISOR, MSP2_CLEAR_TUNE_ADVISOR = 0x5F10, 0x5F11
 G = 9.80665
@@ -430,8 +435,48 @@ def scenario_tuneadvisor(elf):
         stop(s, rotor, pilot)
 
 
+def scenario_copyprofile(elf):
+    s, rotor, pilot = start(elf, ["profile 1", "set roll_p_gain = 61", "profile 0", "set roll_p_gain = 41",
+                                  "rateprofile 1", "set roll_rc_rate = 61", "rateprofile 0",
+                                  "set roll_rc_rate = 41"])
+
+    def roll_p(profile):
+        pilot.request(MSP_SELECT_SETTING, bytes([profile]))
+        return struct.unpack_from("<H", pilot.request(MSP_PID_TUNING), 0)[0]
+
+    def roll_rc_rate(profile):
+        pilot.request(MSP_SELECT_SETTING, bytes([0x80 | profile]))
+        return pilot.request(MSP_RC_TUNING)[1]
+
+    def copy(*payload):
+        """Request with the payload {type, dst, src}. False for an error reply."""
+        return pilot.request_v2(MSP_COPY_PROFILE, bytes(payload)) is not None
+
+    try:
+        status = pilot.request(smoke.MSP_STATUS)    # the profile counts are bytes 24 (PID) and 26 (rate)
+        for kind, name, read, count in ((0, "PID", roll_p, status[24]), (1, "rate", roll_rc_rate, status[26])):
+            for dst, src in ((count, 0), (1, count), (1, 1)):
+                if copy(kind, dst, src):
+                    raise smoke.Failure("copyprofile: %s copy from index %d to %d acknowledged (%d profiles)"
+                                        % (name, src, dst, count))
+            if copy(2 + kind, 1, 0):
+                raise smoke.Failure("copyprofile: profile type %d acknowledged" % (2 + kind))
+            if copy(kind, 1):    # the source index must not come from the request before, where it was 0
+                raise smoke.Failure("copyprofile: %s copy request of 2 bytes acknowledged" % name)
+            if (read(0), read(1)) != (41, 61):
+                raise smoke.Failure("copyprofile: %s profiles changed by a refused copy: %d, %d"
+                                    % (name, read(0), read(1)))
+            if not copy(kind, 1, 0) or (read(0), read(1)) != (41, 41):
+                raise smoke.Failure("copyprofile: %s copy from index 0 to 1 not done: %d, %d"
+                                    % (name, read(0), read(1)))
+        smoke.log("PASS copyprofile: copies that are not done are refused, PID and rate profile 1 copied to 2")
+    finally:
+        stop(s, rotor, pilot)
+
+
 SCENARIOS = {"governor": scenario_governor, "profile": scenario_profile, "failsafe": scenario_failsafe,
-             "rpmsensor": scenario_rpmsensor, "tuneadvisor": scenario_tuneadvisor}
+             "rpmsensor": scenario_rpmsensor, "tuneadvisor": scenario_tuneadvisor,
+             "copyprofile": scenario_copyprofile}
 
 
 def main():

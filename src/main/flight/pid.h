@@ -159,7 +159,7 @@ void pidInit(const pidProfile_t *pidProfile);
 void pidLoadProfile(const pidProfile_t *pidProfile);
 void pidChangeProfile(const pidProfile_t *pidProfile);
 
-void pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex);
+bool pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex);
 
 float pidGetDT(void);
 float pidGetPidFrequency(void);
