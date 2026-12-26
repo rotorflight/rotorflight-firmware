@@ -38,6 +38,8 @@ the APIs or flight performance.
 - `position_alt_source = DEFAULT` uses the GPS altitude: GPS-only boards no longer report an altitude of 0, and the armed baro drift correction against the GPS runs (#548)
 - CRSF custom telemetry `GPS_ALTITUDE` (0x1126) is sent in decimetres instead of centimetres (still S16), so it no longer stops at 327.67 m MSL; the range is now ±3276.7 m. Decoders must divide by 10 instead of 100 (#549)
 - `serialpassthrough`: dropping DTR now exits the passthrough on all MCUs with the `reset` option (#639), and only switches the pin when a PinIO is given; both keep working after USB re-enumerates
+- CRSF sensors GPS reaches the GPS: new `gps_provider = CRSF` (value 4) takes position, speed, course, altitude and satellites from the GPS frame of a sensor on a `CRSF_SENSORS` port; fix from 4 satellites, dropped after `crsf_sensors_timeout_ms` without a frame (#626)
+- `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
 
 ## Flight Performance
 
