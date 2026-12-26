@@ -41,6 +41,7 @@ the APIs or flight performance.
 - CRSF sensors GPS reaches the GPS: new `gps_provider = CRSF` (value 4) takes position, speed, course, altitude and satellites from the GPS frame of a sensor on a `CRSF_SENSORS` port; fix from 4 satellites, dropped after `crsf_sensors_timeout_ms` without a frame (#626)
 - `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
 - `MSP_COPY_PROFILE` replies with an error when nothing is copied: a profile index the board does not have, a profile onto itself, or an unknown profile type. These were acknowledged before. A request shorter than three bytes is refused too (#563)
+- BEC temperature (Blackbox `Tbec`, telemetry sensor `BEC_TEMP`, SRXL and SBUS2 ESC telemetry) is only reported when the ESC sends one, otherwise it is 0: Hobbywing V4 showed the capacitor, FLYROTOR the motor and the FrSky RPM sensor its second temperature there. `ESC1_TEMP2` still has these values (#654)
 
 ## Flight Performance
 

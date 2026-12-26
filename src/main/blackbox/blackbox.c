@@ -1370,7 +1370,7 @@ static void loadMainState(timeUs_t currentTimeUs)
         blackboxCurrent->esc_thr = escData->throttle;
         blackboxCurrent->esc_pwm = escData->pwm;
         blackboxCurrent->esc_rpm = escData->erpm;
-        blackboxCurrent->bec_temp = escData->temperature2 / 10;
+        blackboxCurrent->bec_temp = escData->bec_temperature / 10;
         blackboxCurrent->bec_voltage = escData->bec_voltage;
         blackboxCurrent->bec_current = escData->bec_current;
     }

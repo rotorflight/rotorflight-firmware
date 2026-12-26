@@ -87,6 +87,12 @@ static int getCurrent(currentMeterId_e id)
 }
 
 #ifdef USE_ESC_SENSOR
+static int getEscSensorBecTemperature(void)
+{
+    const escSensorData_t *data = getEscSensorData(ESC_SENSOR_COMBINED);
+    return data ? data->bec_temperature : 0;
+}
+
 static int getEscSensorValue(uint8_t motor, uint8_t id)
 {
     escSensorData_t * data = getEscSensorData(motor);
@@ -254,7 +260,7 @@ int telemetrySensorValue(sensor_id_e id)
         case TELEM_ESC_TEMP:
             return getEscSensorValue(ESC_SENSOR_COMBINED, 7);
         case TELEM_BEC_TEMP:
-            return getEscSensorValue(ESC_SENSOR_COMBINED, 8);
+            return getEscSensorBecTemperature();
 #endif
         case TELEM_AIR_TEMP:
         case TELEM_MOTOR_TEMP:
