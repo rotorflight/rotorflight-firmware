@@ -1478,20 +1478,22 @@ static void cliSerial(const char *cmdName, char *cmdline)
 }
 
 #if defined(USE_SERIAL_PASSTHROUGH)
-static void cbCtrlLine(void *context, uint16_t ctrl)
+static void cbCtrlLineReset(void *context, uint16_t ctrl)
 {
-#ifdef USE_PINIO
-    int contextValue = (int)(intptr_t)context;
-    if (contextValue) {
-        pinioSet(contextValue - 1, !(ctrl & CTRL_LINE_STATE_DTR));
-    } else
-#endif /* USE_PINIO */
     UNUSED(context);
 
     if (!(ctrl & CTRL_LINE_STATE_DTR)) {
         systemResetHard();
     }
 }
+
+#ifdef USE_PINIO
+static void cbCtrlLinePinio(void *context, uint16_t ctrl)
+{
+    // The PinIO number is 1-based, as given on the command line
+    pinioSet((int)(intptr_t)context - 1, !(ctrl & CTRL_LINE_STATE_DTR));
+}
+#endif /* USE_PINIO */
 
 static int cliParseSerialMode(const char *tok)
 {
@@ -1663,13 +1665,16 @@ static void cliSerialPassthrough(const char *cmdName, char *cmdline)
 
     cliPrintLinef("Forwarding, power cycle %sto exit.", resetMessage);
 
-    if ((ports[1].id == SERIAL_PORT_USB_VCP) && (port1ResetOnDtr
+    // Register control line state callback
+    if (ports[1].id == SERIAL_PORT_USB_VCP) {
+        if (port1ResetOnDtr) {
+            serialSetCtrlLineStateCb(ports[1].port, cbCtrlLineReset, NULL);
+        }
 #ifdef USE_PINIO
-        || port1PinioDtr
+        else if (port1PinioDtr) {
+            serialSetCtrlLineStateCb(ports[1].port, cbCtrlLinePinio, (void *)(intptr_t)port1PinioDtr);
+        }
 #endif /* USE_PINIO */
-        )) {
-        // Register control line state callback
-        serialSetCtrlLineStateCb(ports[1].port, cbCtrlLine, (void *)(intptr_t)(port1PinioDtr));
     }
 
 // XXX Review ESC pass through under refactored motor handling
