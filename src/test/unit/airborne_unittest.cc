@@ -134,6 +134,7 @@ TEST_F(AirborneTest, ConservativeTakesOffOnAnyStick)
 
 TEST_F(AirborneTest, NoTakeoffWithoutRotorPower)
 {
+    Init(1);
     Arm();
     input.rc[FD_PITCH] = 0.5f;
     input.rc[FD_COLL] = 0.8f;
@@ -224,4 +225,167 @@ TEST_F(AirborneTest, RescueTakesOffAndPreventsLanding)
         input.power = ROTOR_POWER_OFF;
         Run(100);
     }
+}
+
+class StickResponseTest : public AirborneTest {
+protected:
+    void SetUp() override
+    {
+        AirborneTest::SetUp();
+        Init(1);
+        Arm();
+    }
+};
+
+TEST_F(StickResponseTest, StickAloneDoesNotTakeOff)
+{
+    input.rc[FD_ROLL] = 0.5f;
+    input.rc[FD_PITCH] = -0.5f;
+    input.rc[FD_YAW] = 1.0f;
+    input.rc[FD_COLL] = 0.2f;
+    EXPECT_EQ(Run(10000), -1);
+}
+
+TEST_F(StickResponseTest, FollowingTheStickTakesOff)
+{
+    for (int axis = FD_ROLL; axis <= FD_PITCH; axis++) {
+        for (float sign : {-1.0f, 1.0f}) {
+            SCOPED_TRACE(axis);
+            SetUp();
+            input.rc[FD_COLL] = 0.2f;
+            Run(500);
+            input.rc[axis] = 0.2f * sign;
+            gyro.gyroADCf[axis] = 30 * sign;
+            const int t = Run(1000);
+            EXPECT_GE(t, 150);
+            EXPECT_LT(t, 250);
+        }
+    }
+}
+
+TEST_F(StickResponseTest, TippingOnTheSkidsAtLowCollectiveDoesNotTakeOff)
+{
+    // Uneven ground: the cyclic tips the heli over to the other skid
+    for (float collective : {-0.8f, 0.0f, 0.08f}) {
+        SCOPED_TRACE(collective);
+        SetUp();
+        input.rc[FD_COLL] = collective;
+        for (int i = 0; i < 5; i++) {
+            input.rc[FD_ROLL] = 0.3f;
+            gyro.gyroADCf[FD_ROLL] = 20;
+            EXPECT_EQ(Run(600), -1);
+            input.rc[FD_ROLL] = -0.3f;
+            gyro.gyroADCf[FD_ROLL] = -20;
+            EXPECT_EQ(Run(600), -1);
+        }
+    }
+}
+
+TEST_F(StickResponseTest, LongTurnAtLowCollectiveTakesOff)
+{
+    // A setup that hovers near zero collective must not stay on the ground forever
+    input.rc[FD_PITCH] = 0.2f;
+    gyro.gyroADCf[FD_PITCH] = 20;
+    const int t = Run(3000);
+    EXPECT_GE(t, 1000);
+    EXPECT_LT(t, 1200);
+}
+
+TEST_F(StickResponseTest, TakeoffFromASlope)
+{
+    // 12 degrees of slope, cyclic held into it: nothing happens until the heli gets light
+    input.cosTilt = 0.978f;
+    input.rc[FD_ROLL] = 0.1f;
+    input.rc[FD_COLL] = 0.2f;
+    EXPECT_EQ(Run(5000), -1);
+    // It levels out on the uphill skid
+    gyro.gyroADCf[FD_ROLL] = 15;
+    const int t = Run(1000);
+    EXPECT_GE(t, 150);
+    EXPECT_LT(t, 250);
+}
+
+TEST_F(StickResponseTest, SittingOnASlopeLands)
+{
+    Hover();
+    input.cosTilt = 0.966f;
+    input.rc[FD_COLL] = -0.1f;
+    const int t = Run(6000);
+    EXPECT_GE(t, 2000);
+    EXPECT_LT(t, 4000);
+    // and stays landed
+    EXPECT_EQ(Run(20000), -1);
+}
+
+TEST_F(StickResponseTest, TurningAgainstTheStickOrOnTheOtherAxisDoesNot)
+{
+    input.rc[FD_COLL] = 0.2f;
+    input.rc[FD_ROLL] = 0.2f;
+    gyro.gyroADCf[FD_ROLL] = -30;
+    gyro.gyroADCf[FD_PITCH] = 30;
+    EXPECT_EQ(Run(5000), -1);
+}
+
+TEST_F(StickResponseTest, RockingOnTheSkidsDoesNotTakeOff)
+{
+    input.rc[FD_COLL] = 0.2f;
+    input.rc[FD_ROLL] = 0.2f;
+    for (int i = 0; i < 20; i++) {
+        gyro.gyroADCf[FD_ROLL] = 30;
+        EXPECT_EQ(Run(100), -1);
+        gyro.gyroADCf[FD_ROLL] = -30;
+        EXPECT_EQ(Run(100), -1);
+    }
+}
+
+TEST_F(StickResponseTest, EarlierStickInputDoesNotMatchALaterWobble)
+{
+    input.rc[FD_ROLL] = 0.5f;
+    EXPECT_EQ(Run(300), -1);
+    input.rc[FD_ROLL] = 0;
+    EXPECT_EQ(Run(150), -1);
+    gyro.gyroADCf[FD_ROLL] = 30;
+    EXPECT_EQ(Run(2000), -1);
+}
+
+TEST_F(StickResponseTest, CollectiveTakesOffAfterASecond)
+{
+    input.rc[FD_COLL] = 0.4f;
+    const int t = Run(3000);
+    EXPECT_GE(t, 1000);
+    EXPECT_LT(t, 1200);
+}
+
+TEST_F(StickResponseTest, NegativeCollectiveDoesNotTakeOff)
+{
+    input.rc[FD_COLL] = -1.0f;
+    EXPECT_EQ(Run(10000), -1);
+}
+
+TEST_F(StickResponseTest, TiltAndAccelerationTakeOff)
+{
+    input.cosTilt = 0.75f;
+    EXPECT_GE(Run(500), 149);
+    SetUp();
+    acc.accADC[Z] = 1.3f;
+    const int t = Run(1000);
+    EXPECT_GE(t, 150);
+    EXPECT_LT(t, 300);
+}
+
+TEST_F(StickResponseTest, SpoolupResetsTheTimers)
+{
+    // Collective already up while the rotor gets its power
+    input.power = ROTOR_POWER_LOW;
+    input.rc[FD_COLL] = 0.6f;
+    EXPECT_EQ(Run(5000), -1);
+    input.power = ROTOR_POWER_ON;
+    EXPECT_GE(Run(3000), 1000);
+}
+
+TEST_F(StickResponseTest, CalmHoverStaysAirborne)
+{
+    Hover();
+    input.rc[FD_COLL] = 0.15f;
+    EXPECT_EQ(Run(60000), -1);
 }
