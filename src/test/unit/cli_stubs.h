@@ -87,8 +87,9 @@ const box_t *findBoxByBoxId(boxId_e) { return NULL; }
 const box_t *findBoxByPermanentId(uint8_t) { return NULL; }
 
 void generateLedConfig(ledConfig_t *, char *, size_t) {}
-bool parseColor(int, const char *) { return false; }
-bool parseLedStripConfig(int, const char *) { return false; }
+static bool parserArgWasNull;
+bool parseColor(int, const char *config) { parserArgWasNull |= !config; return false; }
+bool parseLedStripConfig(int, const char *config) { parserArgWasNull |= !config; return false; }
 bool setModeColor(ledModeIndex_e, int, int) { return false; }
 
 armingDisableFlags_e getArmingDisableFlags(void) { return (armingDisableFlags_e)0; }

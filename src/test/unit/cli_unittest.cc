@@ -39,6 +39,10 @@ extern "C" {
 #include "pg/pg_ids.h"
 
 void cliSet(const char *cmdName, char *cmdline);
+void cliAdjustmentRange(const char *cmdName, char *cmdline);
+void cliColor(const char *cmdName, char *cmdline);
+void cliLed(const char *cmdName, char *cmdline);
+void cliSerial(const char *cmdName, char *cmdline);
 int cliGetSettingIndex(char *name, uint8_t length);
 void *cliGetValuePointer(const clivalue_t *value);
 
@@ -152,3 +156,27 @@ TEST(CLIUnittest, TestCliSetStringWriteOnce)
 
 }
 
+// Commands that end before all of their arguments must be refused, not crash.
+TEST(CLIUnittest, TestIncompleteCommands)
+{
+    for (const char *args : { "0", "0 1", "0 1 0", "0 1 0 1300", "0 1 0 1300 1700 1" }) {
+        char cmdline[32];
+        strcpy(cmdline, args);
+        adjustmentRangesMutable(0)->function = 5;
+        cliAdjustmentRange("adjfunc", cmdline);
+        EXPECT_EQ(0, adjustmentRanges(0)->function) << args;   // cleared, as for any invalid entry
+    }
+
+    for (const char *args : { "0", "0 1", "0 1 115200" }) {
+        char cmdline[32];
+        strcpy(cmdline, args);
+        cliSerial("serial", cmdline);
+    }
+
+    // The parsers read through the pointer they get: they must not see a NULL
+    char index[] = "0";
+    parserArgWasNull = false;
+    cliLed("led", index);
+    cliColor("color", index);
+    EXPECT_FALSE(parserArgWasNull);
+}
