@@ -96,14 +96,27 @@
 FAST_DATA_ZERO_INIT accelerationRuntime_t accelerationRuntime;
 
 
+// The trims are taken in the aligned frame, so they only fit the board alignment they were taken with.
+// 0x8000 tells the key from the one without the alignment; with an odd factor per axis,
+// a change of a single axis always changes the key.
+static int16_t getCalibrationKey(void)
+{
+    const boardAlignment_t *align = boardAlignment();
+    const uint16_t key = accelerationRuntime.calibrationKey + 0x8000 +
+        (align->rollDegrees * 41 + align->pitchDegrees) * 41 + align->yawDegrees;
+
+    // Valid key can't be 0 or 1
+    return MAX(key, 2);
+}
+
 static void setConfigCalibrationCompleted(void)
 {
-    accelerometerConfigMutable()->accZero.values.calibrationCompleted = accelerationRuntime.calibrationKey;
+    accelerometerConfigMutable()->accZero.values.calibrationCompleted = getCalibrationKey();
 }
 
 bool accHasBeenCalibrated(void)
 {
-    return accelerometerConfig()->accZero.values.calibrationCompleted == accelerationRuntime.calibrationKey;
+    return accelerometerConfig()->accZero.values.calibrationCompleted == getCalibrationKey();
 }
 
 void accResetRollAndPitchTrims(void)
@@ -398,13 +411,18 @@ bool accInit(uint16_t accSampleRateHz)
     acc.sampleRateHz = accSampleRateHz;
 
     // Valid key can't be 0 or 1
-#if defined(SIMULATOR_BUILD)
+#if defined(SIMULATOR_BUILD) || defined(UNIT_TEST)
     // No UID_BASE in a process: use the target's fixed U_ID_x values.
     const uint32_t uid[3] = { U_ID_0, U_ID_1, U_ID_2 };
     accelerationRuntime.calibrationKey = (crc16_ccitt_update(0, (void *)uid, sizeof(uid)) % 65521) + 2;
 #else
     accelerationRuntime.calibrationKey = (crc16_ccitt_update(0, (void *)UID_BASE, 12) % 65521) + 2;
 #endif
+
+    // A calibration stored without the board alignment in the key stays valid
+    if (accelerometerConfig()->accZero.values.calibrationCompleted == accelerationRuntime.calibrationKey) {
+        setConfigCalibrationCompleted();
+    }
 
     accInitFilters();
 

@@ -743,7 +743,7 @@ static bool mspCommonProcessOutCommand(int16_t cmdMSP, sbuf_t *dst, mspPostProce
         uint32_t configurationProblems = 0;
 
 #if defined(USE_ACC)
-        if (!accHasBeenCalibrated()) {
+        if (sensors(SENSOR_ACC) && !accHasBeenCalibrated()) {
             configurationProblems |= BIT(PROBLEM_ACC_NEEDS_CALIBRATION);
         }
 #endif
