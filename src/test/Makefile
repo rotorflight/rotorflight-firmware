@@ -505,6 +505,12 @@ tune_advisor_unittest_SRC := \
 tune_advisor_unittest_DEFINES := \
 		USE_TUNE_ADVISOR=
 
+sbus2_sensors_unittest_SRC := \
+		$(USER_DIR)/telemetry/sbus2_sensors.c
+
+sbus2_sensors_unittest_DEFINES := \
+		USE_TELEMETRY_SBUS2=
+
 telemetry_status_unittest_SRC := \
 		$(USER_DIR)/telemetry/status.c \
 		$(USER_DIR)/pg/governor.c \
