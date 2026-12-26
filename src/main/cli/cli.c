@@ -159,6 +159,7 @@ bool cliMode = false;
 #include "osd/osd.h"
 
 #include "pg/adc.h"
+#include "pg/aux_name.h"
 #include "pg/beeper.h"
 #include "pg/beeper_dev.h"
 #include "pg/board.h"
@@ -1352,6 +1353,47 @@ static void cliAux(const char *cmdName, char *cmdline)
             cliShowArgumentRangeError(cmdName, "INDEX", 0, MAX_MODE_ACTIVATION_CONDITION_COUNT - 1);
         }
     }
+}
+
+static void printAuxName(dumpFlags_t dumpMask, const auxChannelName_t *names, const auxChannelName_t *defaultNames, const char *headingStr)
+{
+    const char *format = "auxname %u %s";
+    headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
+    for (uint32_t i = 0; i < MAX_AUX_CHANNEL_COUNT; i++) {
+        const char *name = names[i].name;
+        bool equalsDefault = false;
+        if (defaultNames) {
+            const char *defaultName = defaultNames[i].name;
+            equalsDefault = !strcmp(name, defaultName);
+            headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
+            cliDefaultPrintLinef(dumpMask, equalsDefault, format, i + 1, defaultName[0] ? defaultName : emptyName);
+        }
+        cliDumpPrintLinef(dumpMask, equalsDefault, format, i + 1, name[0] ? name : emptyName);
+    }
+}
+
+// Channels count from 1 here, like the AUX1, AUX2... labels the names go with.
+static void cliAuxName(const char *cmdName, char *cmdline)
+{
+    if (isEmpty(cmdline)) {
+        printAuxName(DUMP_MASTER, auxChannelNames(0), NULL, NULL);
+        return;
+    }
+
+    const int channel = atoi(cmdline);
+    if (channel < 1 || channel > MAX_AUX_CHANNEL_COUNT) {
+        cliShowArgumentRangeError(cmdName, "CHANNEL", 1, MAX_AUX_CHANNEL_COUNT);
+        return;
+    }
+
+    const char *newName = nextArg(cmdline);
+    if (newName && !setAuxChannelName(channel - 1, newName, strlen(newName))) {
+        cliPrintErrorLinef(cmdName, "NAME MUST BE 1-%d CHARACTERS OR '-' FOR EMPTY", AUX_CHANNEL_NAME_LENGTH);
+        return;
+    }
+
+    const char *name = auxChannelNames(channel - 1)->name;
+    cliPrintLinef("auxname %u %s", channel, name[0] ? name : emptyName);
 }
 
 static void printSerial(dumpFlags_t dumpMask, const serialConfig_t *serialConfig, const serialConfig_t *serialConfigDefault, const char *headingStr)
@@ -6632,6 +6674,8 @@ static void printConfig(const char *cmdName, char *cmdline, bool doDiff)
 
             printAux(dumpMask, modeActivationConditions_CopyArray, modeActivationConditions(0), "aux");
 
+            printAuxName(dumpMask, auxChannelNames_CopyArray, auxChannelNames(0), "auxname");
+
             printAdjustmentRange(dumpMask, adjustmentRanges_CopyArray, adjustmentRanges(0), "adjfunc");
 
 #ifdef USE_VTX_TABLE
@@ -6825,6 +6869,7 @@ static void cliSrxl2Esc(const char *cmdName, char *cmdline)
 const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("adjfunc", "configure adjustment functions", "<index> <func> <enable channel> <start> <end> <value channel> <dec start> <dec end> <inc start> <inc end> <step size> <value min> <value max>", cliAdjustmentRange),
     CLI_COMMAND_DEF("aux", "configure modes", "<index> <mode> <aux> <start> <end> <logic>", cliAux),
+    CLI_COMMAND_DEF("auxname", "name the AUX channels", "[<channel> [<name>|-]]", cliAuxName),
 #ifdef USE_CLI_BATCH
     CLI_COMMAND_DEF("batch", "start or end a batch of commands", "start | end", cliBatch),
 #endif

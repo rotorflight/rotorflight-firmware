@@ -35,6 +35,7 @@ extern "C" {
 
 #include "common/utils.h"
 
+#include "pg/aux_name.h"
 #include "pg/pg.h"
 #include "pg/pg_ids.h"
 
@@ -152,3 +153,52 @@ TEST(CLIUnittest, TestCliSetStringWriteOnce)
 
 }
 
+static bool setName(uint8_t index, const char *name)
+{
+    return setAuxChannelName(index, name, strlen(name));
+}
+
+TEST(CLIUnittest, TestAuxChannelNameSet)
+{
+    EXPECT_TRUE(setName(0, "Arm"));
+    EXPECT_STREQ("Arm", auxChannelNames(0)->name);
+
+    // The last channel, a name of the full length, and outer spaces dropped
+    EXPECT_TRUE(setName(MAX_AUX_CHANNEL_COUNT - 1, "  Rate profile  "));
+    EXPECT_STREQ("Rate profile", auxChannelNames(MAX_AUX_CHANNEL_COUNT - 1)->name);
+
+    // A shorter name leaves nothing of the longer one behind
+    EXPECT_TRUE(setName(MAX_AUX_CHANNEL_COUNT - 1, "Bank"));
+    for (int i = 4; i <= AUX_CHANNEL_NAME_LENGTH; i++) {
+        EXPECT_EQ(0, auxChannelNames(MAX_AUX_CHANNEL_COUNT - 1)->name[i]);
+    }
+
+    // Only `len` bytes are read: an MSP payload has no NUL
+    EXPECT_TRUE(setAuxChannelName(1, "RescueXYZ", 6));
+    EXPECT_STREQ("Rescue", auxChannelNames(1)->name);
+}
+
+TEST(CLIUnittest, TestAuxChannelNameClear)
+{
+    for (const char *empty : { "", "   ", "-", " - " }) {
+        EXPECT_TRUE(setName(2, "Governor"));
+        EXPECT_TRUE(setName(2, empty));
+        EXPECT_STREQ("", auxChannelNames(2)->name);
+    }
+
+    EXPECT_TRUE(setName(2, "-1"));
+    EXPECT_STREQ("-1", auxChannelNames(2)->name);
+}
+
+TEST(CLIUnittest, TestAuxChannelNameRefused)
+{
+    EXPECT_TRUE(setName(3, "Rescue"));
+
+    // Too long, not printable ASCII, and a '#', which would start a CLI comment
+    for (const char *bad : { "ThirteenChars", "Tab\there", "H\xC3\xB6he", "Bank #2" }) {
+        EXPECT_FALSE(setName(3, bad));
+        EXPECT_STREQ("Rescue", auxChannelNames(3)->name);
+    }
+
+    EXPECT_FALSE(setName(MAX_AUX_CHANNEL_COUNT, "Arm"));
+}

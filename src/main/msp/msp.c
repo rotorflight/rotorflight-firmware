@@ -135,6 +135,7 @@
 #include "pg/sbus_output.h"
 #include "pg/fbus_master.h"
 #include "pg/bus_servo.h"
+#include "pg/aux_name.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
 #endif
@@ -1596,6 +1597,14 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, srxl2escConfig()->motor2_channel); // 0 = off, 2..32
         break;
 #endif
+
+    case MSP2_GET_AUX_CHANNEL_NAMES:
+        sbufWriteU8(dst, MAX_AUX_CHANNEL_COUNT);
+        sbufWriteU8(dst, AUX_CHANNEL_NAME_LENGTH);
+        for (int i = 0; i < MAX_AUX_CHANNEL_COUNT; i++) {
+            sbufWriteData(dst, auxChannelNames(i)->name, AUX_CHANNEL_NAME_LENGTH);
+        }
+        break;
 
 #ifdef USE_CRSF_SENSORS
     case MSP2_GET_CRSF_SENSORS_STATUS: {
@@ -4675,6 +4684,17 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
         break;
     }
 #endif
+
+    case MSP2_SET_AUX_CHANNEL_NAME: {
+        if (dataSize < 1 || dataSize > 1 + AUX_CHANNEL_NAME_LENGTH) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t channel = sbufReadU8(src);
+        if (!setAuxChannelName(channel, (const char *)sbufPtr(src), dataSize - 1)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
 
     case MSP_SET_BATTERY_PROFILE:
         {

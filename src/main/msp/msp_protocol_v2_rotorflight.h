@@ -61,3 +61,9 @@
 #define MSP2_GET_SRXL2_ESC_CONFIG           0x5F16
 #define MSP2_SET_SRXL2_ESC_CONFIG           0x5F17
 
+// AUX channel names (pg/aux_name.h), labels only. 0x5F18-0x5F19 are claimed by an open PR (#642).
+// GET reply: U8 channel count, U8 name length N, then N zero-padded bytes per channel.
+// SET request: U8 channel (0 = AUX1), then up to N bytes of name (none clears it).
+#define MSP2_GET_AUX_CHANNEL_NAMES          0x5F1A
+#define MSP2_SET_AUX_CHANNEL_NAME           0x5F1B
+
