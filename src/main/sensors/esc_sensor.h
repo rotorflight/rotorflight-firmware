@@ -35,7 +35,8 @@ typedef struct {
     uint32_t  current;          // mA
     uint32_t  consumption;      // mAh
     int16_t   temperature;      // 0.1°C
-    int16_t   temperature2;     // 0.1°C
+    int16_t   temperature2;     // 0.1°C, second ESC temperature: BEC, capacitor, motor...
+    int16_t   bec_temperature;  // 0.1°C, 0 if the ESC does not report it
     uint32_t  bec_voltage;      // mV
     uint32_t  bec_current;      // mA
     uint32_t  status;           // status / fault codes
