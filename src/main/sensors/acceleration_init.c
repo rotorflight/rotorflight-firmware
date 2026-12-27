@@ -98,13 +98,20 @@ FAST_DATA_ZERO_INIT accelerationRuntime_t accelerationRuntime;
 
 // The trims are taken in the aligned frame, so they only fit the board alignment they were taken with.
 // This is the alignment in use: the parameters can already hold another one (CLI, or MSP while armed).
-// 0x8000 tells it from a key stored without the alignment, at least for right angles up to 360 degrees.
+// 0x8000 keeps right angles up to 360 degrees off the key stored without the alignment.
 static int16_t getCalibrationKey(void)
 {
-    const uint16_t key = accelerationRuntime.calibrationKey + 0x8000 + getBoardAlignmentKey();
+    const uint16_t old_key = accelerationRuntime.calibrationKey;
+    uint16_t key = old_key + 0x8000 + getBoardAlignmentKey();
 
-    // Valid key can't be 0 or 1. Raised to 2, it can hide a change, such as 1 or 2 degrees of yaw.
-    return MAX(key, 2);
+    // Valid key can't be 0 or 1, nor the key stored without the alignment: accInit() accepts that for any alignment.
+    // Moving away from them makes a few more alignments share a key, for example 19/20/9 and -19/-20/-8.
+    key = MAX(key, 2);
+    if (key == old_key) {
+        key++;
+    }
+
+    return key;
 }
 
 static void setConfigCalibrationCompleted(void)

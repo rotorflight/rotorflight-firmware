@@ -229,6 +229,23 @@ TEST_F(AccelerationTest, StoredCalibrationStaysValid)
     EXPECT_FALSE(accHasBeenCalibrated());
 }
 
+TEST_F(AccelerationTest, NeverTheKeyWithoutTheAlignment)
+{
+    // The raw key of these is the one stored before the alignment was part of it
+    for (const Alignment &a : { Alignment{ 20, -20, -32 }, Alignment{ 19, 20, 9 } }) {
+        align(a);
+        calibrate(10, -20, 250);
+        EXPECT_NE(accelerationRuntime.calibrationKey, accelerometerConfig()->accZero.values.calibrationCompleted);
+        boot();
+        EXPECT_TRUE(accHasBeenCalibrated());
+
+        align({ 0, 0, 0 });
+        EXPECT_FALSE(accHasBeenCalibrated());
+        boot();
+        EXPECT_FALSE(accHasBeenCalibrated());
+    }
+}
+
 TEST_F(AccelerationTest, RestoredBackupStaysValid)
 {
     align({ 180, 0, 90 });
