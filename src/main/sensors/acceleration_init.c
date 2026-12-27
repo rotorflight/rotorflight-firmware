@@ -97,15 +97,13 @@ FAST_DATA_ZERO_INIT accelerationRuntime_t accelerationRuntime;
 
 
 // The trims are taken in the aligned frame, so they only fit the board alignment they were taken with.
-// 0x8000 tells the key from the one without the alignment; with an odd factor per axis,
-// a change of a single axis always changes the key.
+// This is the alignment in use: the parameters can already hold another one (CLI, or MSP while armed).
+// 0x8000 tells it from a key stored without the alignment, at least for right angles up to 360 degrees.
 static int16_t getCalibrationKey(void)
 {
-    const boardAlignment_t *align = boardAlignment();
-    const uint16_t key = accelerationRuntime.calibrationKey + 0x8000 +
-        (align->rollDegrees * 41 + align->pitchDegrees) * 41 + align->yawDegrees;
+    const uint16_t key = accelerationRuntime.calibrationKey + 0x8000 + getBoardAlignmentKey();
 
-    // Valid key can't be 0 or 1
+    // Valid key can't be 0 or 1. Raised to 2, it can hide a change, such as 1 or 2 degrees of yaw.
     return MAX(key, 2);
 }
 
@@ -454,6 +452,13 @@ void performAcclerationCalibration(rollAndPitchTrims_t *rollAndPitchTrims)
     UNUSED(rollAndPitchTrims);
 
     static int32_t a[3];
+    static uint16_t alignmentKey;
+
+    // Start again if the alignment has changed on the way: don't mix samples from different frames
+    if (alignmentKey != getBoardAlignmentKey()) {
+        alignmentKey = getBoardAlignmentKey();
+        accStartCalibration();
+    }
 
     for (int axis = 0; axis < 3; axis++) {
 

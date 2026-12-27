@@ -49,6 +49,19 @@ extern "C" {
 static gyroDev_t gyroDevice;
 static mpuDetectionResult_t mpuDetection;
 
+struct Alignment { int roll; int pitch; int yaw; };
+
+static void setAlignment(const Alignment &a)
+{
+    // Negative angles are stored as uint16_t, like MSP and the CLI do
+    boardAlignmentMutable()->rollDegrees = (uint16_t)a.roll;
+    boardAlignmentMutable()->pitchDegrees = (uint16_t)a.pitch;
+    boardAlignmentMutable()->yawDegrees = (uint16_t)a.yaw;
+}
+
+// Alignment found by the auto-align with the next sample
+static const Alignment *autoAlignResult;
+
 extern "C" {
 uint8_t debugMode;
 int32_t debug[DEBUG_VALUE_COUNT];
@@ -58,16 +71,23 @@ gyroDev_t *gyroActiveDev(void) { return &gyroDevice; }
 const mpuDetectionResult_t *gyroMpuDetectionResult(void) { return &mpuDetection; }
 void sensorsSet(uint32_t) {}
 void saveConfigAndNotify(void) {}
-void boardAutoAlignProcessSample(const float *) {}
-}
 
-struct Alignment { int roll; int pitch; int yaw; };
+void boardAutoAlignProcessSample(const float *)
+{
+    if (autoAlignResult) {
+        setAlignment(*autoAlignResult);
+        initBoardAlignment(boardAlignment());
+        autoAlignResult = nullptr;
+    }
+}
+}
 
 class AccelerationTest : public ::testing::Test {
   protected:
     void SetUp() override
     {
         pgResetAll();
+        autoAlignResult = nullptr;
         boot();
     }
 
@@ -80,10 +100,7 @@ class AccelerationTest : public ::testing::Test {
 
     void align(const Alignment &a)
     {
-        // Negative angles are stored as uint16_t, like MSP and the CLI do
-        boardAlignmentMutable()->rollDegrees = (uint16_t)a.roll;
-        boardAlignmentMutable()->pitchDegrees = (uint16_t)a.pitch;
-        boardAlignmentMutable()->yawDegrees = (uint16_t)a.yaw;
+        setAlignment(a);
         initBoardAlignment(boardAlignment());
     }
 
@@ -97,9 +114,27 @@ class AccelerationTest : public ::testing::Test {
     void calibrate(int x, int y, int z)
     {
         accStartCalibration();
-        while (!accIsCalibrationComplete()) {
+        EXPECT_EQ(400, finishCalibration(x, y, z));
+    }
+
+    // Returns the number of samples it took
+    int finishCalibration(int x, int y, int z)
+    {
+        int count = 0;
+        while (!accIsCalibrationComplete() && count < 1000) {
             sample(x, y, z);
+            count++;
         }
+        return count;
+    }
+
+    // 1G up in the frame in use, the trims are rounded to integers
+    void expectLevel(int x, int y, int z)
+    {
+        sample(x, y, z);
+        EXPECT_NEAR(0, acc.accADC[X], 1.1f);
+        EXPECT_NEAR(0, acc.accADC[Y], 1.1f);
+        EXPECT_NEAR(256, acc.accADC[Z], 1.1f);
     }
 };
 
@@ -210,3 +245,103 @@ TEST_F(AccelerationTest, RestoredBackupStaysValid)
     boot();
     EXPECT_TRUE(accHasBeenCalibrated());
 }
+
+TEST_F(AccelerationTest, AlignmentStoredButNotAppliedYet)
+{
+    // CLI "set" without "save", or MSP while armed: the samples are still in the old frame
+    setAlignment({ 180, 0, 0 });
+    calibrate(10, -20, 250);
+    expectLevel(10, -20, 250);
+
+    // The calibration has saved the new alignment, the restart applies it
+    boot();
+    EXPECT_FALSE(accHasBeenCalibrated());
+
+    calibrate(10, -20, -250);
+    boot();
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, -250);
+}
+
+TEST_F(AccelerationTest, UnappliedAlignmentKeepsTheCalibrationInUse)
+{
+    calibrate(10, -20, 250);
+    setAlignment({ 180, 0, 0 });
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, 250);
+
+    boot();
+    EXPECT_FALSE(accHasBeenCalibrated());
+}
+
+class ChangeWhileCalibratingTest : public AccelerationTest, public ::testing::WithParamInterface<int>
+{
+  protected:
+    void startAndSample(int count)
+    {
+        accStartCalibration();
+        for (int i = 0; i < count; i++) {
+            sample(10, -20, -250);
+        }
+        ASSERT_FALSE(accIsCalibrationComplete());
+    }
+};
+
+TEST_P(ChangeWhileCalibratingTest, ToAnotherAlignment)
+{
+    startAndSample(GetParam());
+    align({ 180, 0, 0 });
+    EXPECT_EQ(400, finishCalibration(10, -20, -250));
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, -250);
+}
+
+TEST_P(ChangeWhileCalibratingTest, ToNoAlignment)
+{
+    align({ 0, 180, 0 });
+    startAndSample(GetParam());
+    align({ 0, 0, 0 });
+    EXPECT_EQ(400, finishCalibration(10, -20, 250));
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, 250);
+}
+
+TEST_P(ChangeWhileCalibratingTest, ThereAndBack)
+{
+    align({ 180, 0, 0 });
+    startAndSample(GetParam());
+    align({ 0, 0, 0 });
+    sample(10, -20, -250);
+    align({ 180, 0, 0 });
+    EXPECT_EQ(400, finishCalibration(10, -20, -250));
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, -250);
+}
+
+TEST_P(ChangeWhileCalibratingTest, ByAutoAlign)
+{
+    static const Alignment result = { 180, 0, 0 };
+
+    startAndSample(GetParam());
+    autoAlignResult = &result;
+    EXPECT_EQ(400, finishCalibration(10, -20, -250));
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, -250);
+    // One sample from the old frame would show
+    EXPECT_NEAR(256, acc.accADC[Z], 0.6f);
+}
+
+TEST_P(ChangeWhileCalibratingTest, SameAlignmentSentAgain)
+{
+    align({ 180, 0, 0 });
+    startAndSample(GetParam());
+    align({ 180, 0, 0 });
+    for (int i = GetParam(); i < 400; i++) {
+        EXPECT_FALSE(accIsCalibrationComplete());
+        sample(10, -20, -250);
+    }
+    EXPECT_TRUE(accIsCalibrationComplete());
+    EXPECT_TRUE(accHasBeenCalibrated());
+}
+
+INSTANTIATE_TEST_SUITE_P(Samples, ChangeWhileCalibratingTest, ::testing::Values(1, 200, 398, 399));
