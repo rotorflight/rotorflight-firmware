@@ -136,7 +136,7 @@ int16_t mixerGetOverride(uint8_t) { return 0; }
 int16_t mixerSetOverride(uint8_t, int16_t) { return 0; }
 void mixerUpdateMapping(void) {}
 
-void gpsEnablePassthrough(struct serialPort_s *) {}
+bool gpsEnablePassthrough(struct serialPort_s *) { return false; }
 baudRate_e lookupBaudRateIndex(uint32_t) { return BAUD_AUTO; }
 serialPortConfig_t *serialFindPortConfigurationMutable(serialPortIdentifier_e) { return NULL; }
 bool serialIsPortAvailable(serialPortIdentifier_e) { return false; }

@@ -314,6 +314,10 @@ void processRcAdjustments(void)
             if (adjConfig->cfgName == NULL)
                 continue;
 
+            // No value channel assigned
+            if (!isAuxChannelValid(adjRange->adjChannel))
+                continue;
+
             if (adjRange->enaChannel == 0xff || isRangeActive(adjRange->enaChannel, &adjRange->enaRange))
             {
                 adjustmentState_t * adjState = &adjustmentState[index];

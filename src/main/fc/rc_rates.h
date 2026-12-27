@@ -46,7 +46,7 @@ float applyRatesCurveProfile(const controlRateConfig_t *rates, const int axis, f
 void loadControlRateProfile(void);
 
 void changeControlRateProfile(uint8_t controlRateProfileIndex);
-void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex);
+bool copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex);
 
 ADJFUN_DECLARE(RATE_PROFILE)
 ADJFUN_DECLARE(PITCH_SRATE)

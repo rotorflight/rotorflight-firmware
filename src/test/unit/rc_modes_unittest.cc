@@ -145,6 +145,23 @@ TEST_F(RcModesTest, UnusableRangeNeverActive)
     EXPECT_TRUE(isRangeUsable(&r));
 }
 
+TEST_F(RcModesTest, InvalidChannelNeverActive)
+{
+    // 255 is what the Configurator saved for a range left on AUTO
+    const channelRange_t full = { -125, 125 };
+    EXPECT_TRUE(isRangeActive(MAX_AUX_CHANNEL_COUNT - 1, &full));
+    EXPECT_FALSE(isRangeActive(MAX_AUX_CHANNEL_COUNT, &full));
+    EXPECT_FALSE(isRangeActive(255, &full));
+
+    addRange(BOXBEEPERON, 255, -125, 125);
+    addRange(BOXANGLE, 0, -125, 125, MODELOGIC_AND);
+    addRange(BOXANGLE, 255, -125, 125, MODELOGIC_AND);
+    analyze();
+
+    EXPECT_FALSE(update(BOXBEEPERON));
+    EXPECT_FALSE(update(BOXANGLE));
+}
+
 TEST_F(RcModesTest, ModesAreIndependent)
 {
     addRange(BOXARM, 0, 50, 125);

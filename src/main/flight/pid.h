@@ -176,7 +176,7 @@ bool pidBlendActive(void);
 float pidBlendRatio(void);
 void pidBlendRetarget(void);
 
-void pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex);
+bool pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex);
 
 float pidGetDT(void);
 float pidGetPidFrequency(void);

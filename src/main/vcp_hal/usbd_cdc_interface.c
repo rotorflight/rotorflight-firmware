@@ -156,8 +156,8 @@ static int8_t CDC_Itf_Init(void)
   USBD_CDC_SetTxBuffer(&USBD_Device, (uint8_t *)UserTxBuffer, 0);
   USBD_CDC_SetRxBuffer(&USBD_Device, (uint8_t *)UserRxBuffer);
 
-  ctrlLineStateCb = NULL;
-  baudRateCb = NULL;
+  // The line state and baud rate callbacks are kept, so that serial passthrough
+  // still works after the host has re-enumerated the device.
 
   return (USBD_OK);
 }
@@ -234,10 +234,13 @@ static int8_t CDC_Itf_Control (uint8_t cmd, uint8_t* pbuf, uint16_t length)
 
   case CDC_SET_CONTROL_LINE_STATE:
     // If a callback is provided, tell the upper driver of changes in DTR/RTS state
-    if (pbuf && (length == sizeof(uint16_t))) {
-         if (ctrlLineStateCb) {
-             ctrlLineStateCb(ctrlLineStateCbContext, *((uint16_t *)pbuf));
-         }
+    // This request has no data stage: the class driver passes the setup packet with
+    // length 0, and the line state is in wValue.
+    if (pbuf && (length == 0)) {
+        const USBD_SetupReqTypedef *req = (const USBD_SetupReqTypedef *)(void *)pbuf;
+        if (ctrlLineStateCb) {
+            ctrlLineStateCb(ctrlLineStateCbContext, req->wValue);
+        }
     }
     break;
 
