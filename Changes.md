@@ -24,6 +24,7 @@ the APIs or flight performance.
 - Tune advisor: in-flight rate-loop statistics per axis over MSP, for tuning advice on the radio (#523)
 - FrSky XACT servo programming over the F.Bus master link, ported from WingFlight (#518)
 - Goosky ESC telemetry protocol: `esc_sensor_protocol = GOOSKY` (16), an alias for `BLHELI32` since Goosky ESCs run AM32 firmware
+- Futaba S.BUS2 ESC telemetry: `esc_sensor_protocol = SBUS2` (17) polls an S.BUS2 ESC sensor (e.g. Futaba MC-9200H/A via the SBM-2 module) over a half duplex, inverted port, with the FC as S.BUS2 master (#621)
 - New `SYSTEM_STATUS` (120; S.Port `0x5140`, CRSF `0x1230`) and `SYSTEM_CONFIG` (121; S.Port `0x5141`, CRSF `0x1231`) telemetry sensors pack FC status, governor and rescue state, profiles and config flags into two bitfields for radio dashboards; layout in `src/main/telemetry/status.h`. Existing sensors are unchanged. Both are added to the default `telemetry_sensors` (`PG_TELEMETRY_CONFIG` v8)
 
 ## Bug Fixes
