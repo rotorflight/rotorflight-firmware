@@ -349,6 +349,7 @@ static void combinedDataUpdate(void)
                 escSensorDataCombined.consumption += escSensorData[i].consumption;
                 escSensorDataCombined.temperature = MAX(escSensorDataCombined.temperature, escSensorData[i].temperature);
                 escSensorDataCombined.temperature2 = MAX(escSensorDataCombined.temperature2, escSensorData[i].temperature2);
+                escSensorDataCombined.bec_temperature = MAX(escSensorDataCombined.bec_temperature, escSensorData[i].bec_temperature);
             }
         }
 
@@ -447,6 +448,7 @@ static void srxl2escSensorProcess(timeUs_t currentTimeUs)
                     uint16_t rawTempBEC = (uint16_t)((data[8] << 8) | data[9]);
                     if (rawTempBEC != 0xFFFF) {
                         inj.temperature2 = (int16_t)rawTempBEC;
+                        inj.bec_temperature = (int16_t)rawTempBEC;
                     }
 
                     uint8_t rawCurBEC = data[10];
@@ -478,6 +480,7 @@ static void srxl2escSensorProcess(timeUs_t currentTimeUs)
                         dst->current = applyCurrentCorrection(inj.current);
                         dst->temperature = inj.temperature;
                         dst->temperature2 = inj.temperature2;
+                        dst->bec_temperature = inj.bec_temperature;
                         dst->bec_voltage = inj.bec_voltage;
                         dst->bec_current = inj.bec_current;
                         dst->status = inj.status;
@@ -960,7 +963,7 @@ enum {
     DSHOT_TRIGGER_ACTIVE = 1,
 };
 
-static uint32_t dshotTriggerTimestamp = 0;
+static timeUs_t dshotTriggerTimestamp = 0;
 static uint8_t dshotTriggerState = DSHOT_TRIGGER_WAIT;
 
 static uint8_t currentEsc = 0;
@@ -977,12 +980,12 @@ static FAST_CODE void blDataReceive(uint16_t c, void *data)
     }
 }
 
-static void sendDShotTelemetryReqeust(timeMs_t currentTimeMs)
+static void sendDShotTelemetryReqeust(timeUs_t currentTimeUs)
 {
     bufferPos = 0;
     bufferSize = BLHELI32_FRAME_SIZE;
 
-    dshotTriggerTimestamp = currentTimeMs;
+    dshotTriggerTimestamp = currentTimeUs;
 
 #if defined(USE_DSHOT)
     getMotorDmaOutput(currentEsc)->protocolControl.requestTelemetry = true;
@@ -1055,18 +1058,16 @@ static uint8_t blDecodeTelemetryFrame(void)
 
 static void blSensorProcess(timeUs_t currentTimeUs)
 {
-    const timeMs_t currentTimeMs = currentTimeUs / 1000;
-
     switch (dshotTriggerState) {
         case DSHOT_TRIGGER_WAIT:
-            if (currentTimeMs >= BLHELI32_BOOT_DELAY) {
+            if (currentTimeUs >= BLHELI32_BOOT_DELAY * 1000U) {
                 dshotTriggerState = DSHOT_TRIGGER_ACTIVE;
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
             }
             break;
 
         case DSHOT_TRIGGER_ACTIVE:
-            if (currentTimeMs < dshotTriggerTimestamp + BLHELI32_REQ_TIMEOUT) {
+            if ((timeUs_t)(currentTimeUs - dshotTriggerTimestamp) < BLHELI32_REQ_TIMEOUT * 1000U) {
                 uint8_t state = blDecodeTelemetryFrame();
                 switch (state) {
                     case BLHELI32_FRAME_PENDING:
@@ -1076,14 +1077,14 @@ static void blSensorProcess(timeUs_t currentTimeUs)
                         FALLTHROUGH;
                     case BLHELI32_FRAME_COMPLETE:
                         blSelectNextEsc();
-                        sendDShotTelemetryReqeust(currentTimeMs);
+                        sendDShotTelemetryReqeust(currentTimeUs);
                         break;
                 }
             }
             else {
                 increaseDataAge(currentEsc);
                 blSelectNextEsc();
-                sendDShotTelemetryReqeust(currentTimeMs);
+                sendDShotTelemetryReqeust(currentTimeUs);
                 totalTimeoutCount++;
             }
             break;
@@ -1538,6 +1539,7 @@ static void kontronikSensorProcess(timeUs_t currentTimeUs)
                 escSensorData[0].consumption = applyConsumptionCorrection(capacity);
                 escSensorData[0].temperature = tempFET * 10;
                 escSensorData[0].temperature2 = tempBEC * 10;
+                escSensorData[0].bec_temperature = tempBEC * 10;
                 escSensorData[0].bec_voltage = voltBEC;
                 escSensorData[0].bec_current = currBEC;
                 escSensorData[0].status = status;
@@ -2490,6 +2492,7 @@ static bool pl5DecodeTeleFrame(timeUs_t currentTimeUs)
     escSensorData[0].current = applyCurrentCorrection(current * 100);
     escSensorData[0].temperature = tele->temperature * 10;
     escSensorData[0].temperature2 = tele->bec_temp * 10;
+    escSensorData[0].bec_temperature = tele->bec_temp * 10;
     escSensorData[0].bec_voltage = tele->bec_voltage * 100;
     escSensorData[0].bec_current = tele->bec_current * 100;
     escSensorData[0].status = tele->fault;
@@ -3461,6 +3464,7 @@ static void oygeDecodeTelemetryFrame(void)
     escSensorData[0].consumption = applyConsumptionCorrection(tele->consumption);
     escSensorData[0].temperature = temp * 10;
     escSensorData[0].temperature2 = tempBEC * 10;
+    escSensorData[0].bec_temperature = tempBEC * 10;
     escSensorData[0].bec_voltage = tele->bec_voltage;
     escSensorData[0].bec_current = tele->bec_current;
     escSensorData[0].status = tele->status1;

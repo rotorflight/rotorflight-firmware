@@ -498,7 +498,7 @@ bool srxlFrameEsc(sbuf_t *dst, timeUs_t currentTimeUs)
         uint16_t rpm      = (uint16_t)(telemetrySensorValue(TELEM_ESC1_ERPM)       / 10);
         uint16_t vBat     = (uint16_t)(telemetrySensorValue(TELEM_ESC1_VOLTAGE)    / 10);
         uint16_t tempFet  = (uint16_t)(telemetrySensorValue(TELEM_ESC1_TEMP1)      /  1);
-        uint16_t tempBec  = (uint16_t)(telemetrySensorValue(TELEM_ESC1_TEMP2)      /  1);
+        uint16_t tempBec  = (uint16_t)(telemetrySensorValue(TELEM_BEC_TEMP)        /  1);
         uint8_t  vBec     = (uint8_t)(telemetrySensorValue(TELEM_ESC1_BEC_VOLTAGE) / 50);
         uint8_t  throttle = (uint8_t)(telemetrySensorValue(TELEM_ESC1_THROTTLE)    /  5);
         uint8_t  powerOut = (uint8_t)(telemetrySensorValue(TELEM_ESC1_POWER)       /  5);

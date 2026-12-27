@@ -505,6 +505,12 @@ tune_advisor_unittest_SRC := \
 tune_advisor_unittest_DEFINES := \
 		USE_TUNE_ADVISOR=
 
+sbus2_sensors_unittest_SRC := \
+		$(USER_DIR)/telemetry/sbus2_sensors.c
+
+sbus2_sensors_unittest_DEFINES := \
+		USE_TELEMETRY_SBUS2=
+
 telemetry_status_unittest_SRC := \
 		$(USER_DIR)/telemetry/status.c \
 		$(USER_DIR)/pg/governor.c \
@@ -594,6 +600,17 @@ flashfs_unittest_SRC := \
 
 flashfs_unittest_DEFINES := \
 		USE_FLASHFS_LOOP
+
+esc_sensor_unittest_SRC := \
+		$(USER_DIR)/sensors/esc_sensor.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c
+
+esc_sensor_unittest_DEFINES := \
+		USE_ESC_SENSOR= \
+		'__packed=__attribute__((packed))'
 
 fbus_sensor_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_sensor.c
