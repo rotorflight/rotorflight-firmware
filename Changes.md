@@ -40,7 +40,7 @@ the APIs or flight performance.
 - `serialpassthrough`: dropping DTR now exits the passthrough on all MCUs with the `reset` option (#639), and only switches the pin when a PinIO is given; both keep working after USB re-enumerates
 - CRSF sensors GPS reaches the GPS: new `gps_provider = CRSF` (value 4) takes position, speed, course, altitude and satellites from the GPS frame of a sensor on a `CRSF_SENSORS` port; fix from 4 satellites, dropped after `crsf_sensors_timeout_ms` without a frame (#626)
 - `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
-- CLI commands `aux`, `adjfunc`, `serial`, `vtx`, `led` and `color` handle missing arguments instead of reading from a NULL pointer; `aux`, `adjfunc`, `vtx` and `color` refuse a negative index
+- CLI commands `aux`, `adjfunc`, `serial`, `vtx`, `led` and `color` handle missing arguments instead of reading from a NULL pointer; `aux`, `adjfunc`, `vtx` and `color` refuse a negative index. `flash_erase_sector` without a length erases one sector instead of crashing, and without an address it reports an error
 - `MSP_COPY_PROFILE` replies with an error when nothing is copied: a profile index the board does not have, a profile onto itself, or an unknown profile type. These were acknowledged before. A request shorter than three bytes is refused too (#563)
 
 ## Flight Performance

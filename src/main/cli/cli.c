@@ -2977,12 +2977,16 @@ static void cliFlashRead(const char *cmdName, char *cmdline)
 
 static void cliFlashEraseSector(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
+    // Without this, a bare command would erase the sector at address 0
+    if (isEmpty(cmdline)) {
+        cliShowInvalidArgumentCountError(cmdName);
+        return;
+    }
 
     const char *ptr = cmdline;
     uint32_t address = atoi(ptr);
     ptr = nextArg(cmdline);
-    uint32_t length = atoi(ptr);
+    uint32_t length = ptr ? atoi(ptr) : 0;
 
     const uint32_t sectorSize = flashGetGeometry()->sectorSize;
     const uint32_t totalSize = flashGetGeometry()->totalSize;
