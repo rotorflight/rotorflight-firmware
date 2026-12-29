@@ -476,7 +476,8 @@ def run(elf, rundir):
     try:
         sock = connect_uart1(sitl)
         out = cli(sock, ["feature -RX_MSP", "feature RX_SERIAL", "feature TELEMETRY",
-                         "serial 1 64 115200 57600 0 115200", "set serialrx_provider = CRSF", "save"])
+                         "serial 1 64 115200 57600 0 115200", "set serialrx_provider = CRSF",
+                         "set crsf_telemetry_link_rate = 0", "save"])   # 0 has to act as the default
         sock.close()
         if sitl.wait(15) != 0:
             raise Failure("CRSF configuration was not saved\n%s" % out)
