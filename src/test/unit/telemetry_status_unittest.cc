@@ -50,6 +50,7 @@ static struct {
     bool blackboxLogging, blackboxFull;
     uint8_t pidProfile, ratesProfile, batteryProfile;
     bool dirty, saving, reboot, beeper, rpm;
+    uint32_t armingBlocks;
 } fc;
 
 bool isAirborne(void) { return fc.airborne; }
@@ -85,6 +86,7 @@ bool isConfigDirty(void) { return fc.dirty; }
 bool isEepromWriteInProgress(void) { return fc.saving; }
 bool getRebootRequired(void) { return fc.reboot; }
 bool isBeeperOn(void) { return fc.beeper; }
+armingDisableFlags_e getArmingDisableFlags(void) { return (armingDisableFlags_e)fc.armingBlocks; }
 }
 
 class TelemetryStatusTest : public ::testing::Test {
@@ -99,6 +101,7 @@ protected:
         memset(&fc, 0, sizeof(fc));
         armingFlags = 0;
         stateFlags = 0;
+        flightModeFlags = 0;
         governorConfigMutable()->gov_mode = GOV_MODE_NONE;
         fc.accCalibrated = true;
         fc.now = clock;
@@ -198,15 +201,48 @@ TEST_F(TelemetryStatusTest, ConfigLayoutIsFixed)
     fc.blackboxFull = true;
     fc.rpm = true;
     governorConfigMutable()->gov_mode = GOV_MODE_NITRO; // 4
+    flightModeFlags = TRAINER_MODE;                     // 3
+    fc.armingBlocks = ARMING_DISABLED_OVERRIDE;         // bit 25, reported as 26
 
     const uint32_t expected =
-        (6u << 0) | (1u << 3) | (3u << 6) |
+        (6u << 0) | (1u << 3) | (3u << 6) | (3u << 9) |
         (1u << 12) | (1u << 13) | (1u << 14) | (1u << 15) |
         (1u << 16) | (1u << 17) | (1u << 18) | (1u << 19) |
         (1u << 21) | (1u << 22) |
-        (4u << 23);
+        (4u << 23) | (26u << 26);
 
     EXPECT_EQ(expected, telemetrySystemConfig());
+}
+
+TEST_F(TelemetryStatusTest, ArmingBlockIsTheMostCriticalReason)
+{
+    auto block = [] { return (telemetrySystemConfig() >> TELEM_CONFIG_ARMING_BLOCK_SHIFT) & TELEM_CONFIG_ARMING_BLOCK_MASK; };
+
+    EXPECT_EQ(0u, block());
+
+    for (uint32_t bit = 0; bit < ARMING_DISABLE_FLAGS_COUNT; bit++) {
+        fc.armingBlocks = 1u << bit;
+        EXPECT_EQ(bit + 1, block());
+    }
+
+    fc.armingBlocks = ARMING_DISABLED_THROTTLE | ARMING_DISABLED_OVERRIDE | ARMING_DISABLED_ARM_SWITCH;
+    EXPECT_EQ(8u, block());
+}
+
+TEST_F(TelemetryStatusTest, FlightMode)
+{
+    auto mode = [] { return (telemetrySystemConfig() >> TELEM_CONFIG_FLIGHT_MODE_SHIFT) & TELEM_CONFIG_FLIGHT_MODE_MASK; };
+
+    EXPECT_EQ((uint32_t)TELEM_FLIGHT_MODE_ACRO, mode());
+
+    flightModeFlags = RESCUE_MODE;      // has its own field in the status word
+    EXPECT_EQ((uint32_t)TELEM_FLIGHT_MODE_ACRO, mode());
+
+    flightModeFlags = ANGLE_MODE;
+    EXPECT_EQ((uint32_t)TELEM_FLIGHT_MODE_ANGLE, mode());
+
+    flightModeFlags = HORIZON_MODE;
+    EXPECT_EQ((uint32_t)TELEM_FLIGHT_MODE_HORIZON, mode());
 }
 
 TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
@@ -226,6 +262,7 @@ TEST_F(TelemetryStatusTest, SignBitIsNeverSet)
     governorConfigMutable()->gov_mode = GOV_MODE_NITRO;
     armingFlags = 0xFF;
     stateFlags = 0xFF;
+    fc.armingBlocks = ARMING_DISABLED_ARM_SWITCH;
 
     EXPECT_FALSE(telemetrySystemStatus() & 0x80000000u);
     EXPECT_FALSE(telemetrySystemConfig() & 0x80000000u);
