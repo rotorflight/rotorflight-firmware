@@ -27,6 +27,8 @@ Scenarios:
   copyprofile  MSP_COPY_PROFILE, PID and rate profiles: a copy that is not done (a profile the
              board does not have, a profile onto itself, an unknown profile type) gets an error
              reply and changes nothing; a copy from profile 1 to profile 2 is done
+  resave     a gain changed in flight by an adjustment and saved at the disarm, then set back
+             over MSP and saved (MSP_EEPROM_WRITE): the save is written and the gain stays
 """
 
 import importlib.util
@@ -49,6 +51,7 @@ MSP_COPY_PROFILE = 183
 MSP_FREQ_SENSOR_STATUS = 168
 MSP_RC_TUNING = 111
 MSP_PID_TUNING, MSP_SET_PID_TUNING = 112, 202
+MSP_EEPROM_WRITE = 250
 MSP2_GET_TUNE_ADVISOR, MSP2_CLEAR_TUNE_ADVISOR = 0x5F10, 0x5F11
 G = 9.80665
 # rotor law (dw/dt in rad/s^2; u 0..1, V volts, w rad/s, c collective -1..1)
@@ -108,13 +111,14 @@ class Rotor(threading.Thread):
 
 
 class Pilot(threading.Thread):
-    """MSP RX at 50 Hz: throttle, arm switch (AUX1), and whether the link is up."""
+    """MSP RX at 50 Hz: throttle, roll, arm switch (AUX1), AUX2/3, and whether the link is up."""
 
     def __init__(self, msp):
         super().__init__(daemon=True)
         self.msp, self.lock = msp, threading.Lock()
         self.throttle, self.arm, self.link = 1000, 1000, True
         self.roll = 1500
+        self.aux2 = self.aux3 = 1000
         self.running = True
 
     def run(self):
@@ -123,6 +127,7 @@ class Pilot(threading.Thread):
                 with self.lock:
                     frame = smoke.rc_frame(self.throttle, self.arm)
                     frame[0] = self.roll
+                    frame[6:8] = self.aux2, self.aux3
                     self.msp.rc(frame)
             time.sleep(0.02)
 
@@ -435,6 +440,67 @@ def scenario_tuneadvisor(elf):
         stop(s, rotor, pilot)
 
 
+def scenario_resave(elf):
+    """Statistics off: a flight counted at the disarm changes the settings too, and a save
+    that is wrongly taken for unchanged would go unnoticed."""
+    before, flown = 70, 75
+    # While AUX2 is high, AUX3 1000..2000 sets the roll P gain (function 18) to 50..100
+    s, rotor, pilot = start(elf, ["set stats_min_armed_time_s = -1", "set roll_p_gain = %d" % before,
+                                  "adjfunc 0 18 1 1700 2100 2 1000 2000 1000 2000 0 50 100"])
+
+    def roll_p():
+        return struct.unpack_from("<H", pilot.request(MSP_PID_TUNING), 0)[0]
+
+    def saves():
+        with open(s.log_path, errors="replace") as f:
+            return f.read().count("[FLASH_Lock] saved")
+
+    def wait(condition, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if condition():
+                return True
+            time.sleep(0.05)
+        return False
+
+    try:
+        if roll_p() != before:
+            raise smoke.Failure("resave: roll P starts at %d, expected %d" % (roll_p(), before))
+        arm(pilot)
+        pilot.aux3 = 1000 + (flown - 50) * 20
+        time.sleep(0.2)
+        pilot.aux2 = 1900
+        if not wait(lambda: roll_p() == flown, 3):
+            raise smoke.Failure("resave: roll P %d after the adjustment, expected %d" % (roll_p(), flown))
+        pilot.aux2 = 1000
+        time.sleep(0.2)
+        count = saves()
+        pilot.arm = 1000
+        if not wait(lambda: saves() > count, 5):
+            raise smoke.Failure("resave: the adjustment was not saved after the disarm")
+
+        gains = bytearray(pilot.request(MSP_PID_TUNING))
+        struct.pack_into("<H", gains, 0, before)
+        pilot.request(MSP_SET_PID_TUNING, bytes(gains))
+        count = saves()
+        pilot.request(MSP_EEPROM_WRITE)
+        written = wait(lambda: saves() > count, 3)
+        time.sleep(0.5)                                     # the settings are read back after it
+        after = roll_p()
+        if not written or after != before:
+            raise smoke.Failure("resave: roll P set back from %d to %d: %s, now %d"
+                                % (flown, before, "saved" if written else "not saved", after))
+
+        count = saves()
+        pilot.request(MSP_EEPROM_WRITE)
+        if wait(lambda: saves() > count, 1.5):
+            raise smoke.Failure("resave: a save without a change was written")
+        smoke.log("PASS resave: roll P %d -> %d in flight, set back to %d and saved; no write without a change"
+                  % (before, flown, after))
+    finally:
+        stop(s, rotor, pilot)
+
+
 def scenario_copyprofile(elf):
     s, rotor, pilot = start(elf, ["profile 1", "set roll_p_gain = 61", "profile 0", "set roll_p_gain = 41",
                                   "rateprofile 1", "set roll_rc_rate = 61", "rateprofile 0",
@@ -476,6 +542,7 @@ def scenario_copyprofile(elf):
 
 SCENARIOS = {"governor": scenario_governor, "profile": scenario_profile, "failsafe": scenario_failsafe,
              "rpmsensor": scenario_rpmsensor, "tuneadvisor": scenario_tuneadvisor,
+             "resave": scenario_resave,
              "copyprofile": scenario_copyprofile}
 
 
