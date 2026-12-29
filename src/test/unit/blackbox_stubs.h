@@ -17,14 +17,24 @@
 
 /*
  * Stubs for the blackbox output device and the flight state that
- * blackbox/blackbox.c samples. The interval tests never start a log.
+ * blackbox/blackbox.c samples. The device is absent and all features are off,
+ * so no log starts, unless a test sets the variables below.
  */
 
 #pragma once
 
+#include <cstring>
+#include <string>
+
+static timeMs_t stubMillis = 0;
+static uint32_t stubFeatures = 0;
+static bool stubDeviceReady = false;
+static std::string stubLog;
+
 extern "C" {
 #include "blackbox/blackbox_io.h"
 #include "build/debug.h"
+#include "common/time.h"
 #include "fc/rc_modes.h"
 #include "fc/runtime_config.h"
 #include "flight/failsafe.h"
@@ -42,26 +52,26 @@ int32_t GPS_home[2];
 gyro_t gyro;
 int32_t blackboxHeaderBudget;
 
-timeMs_t millis(void) { return 0; }
+timeMs_t millis(void) { return stubMillis; }
 bool IS_RC_MODE_ACTIVE(boxId_e) { return false; }
 bool sensors(uint32_t) { return false; }
-bool featureIsEnabled(const uint32_t) { return false; }
+bool featureIsEnabled(const uint32_t mask) { return stubFeatures & mask; }
 bool adcIsEnabled(uint8_t) { return false; }
 
-bool blackboxDeviceBeginLog(void) { return false; }
+bool blackboxDeviceBeginLog(void) { return stubDeviceReady; }
 void blackboxDeviceClose(void) {}
 bool blackboxDeviceEndLog(bool) { return false; }
 void blackboxDeviceFlush(void) {}
 bool blackboxDeviceFlushForce(void) { return false; }
 bool blackboxDeviceFlushForceComplete(void) { return false; }
-bool blackboxDeviceOpen(void) { return false; }
+bool blackboxDeviceOpen(void) { return stubDeviceReady; }
 blackboxBufferReserveStatus_e blackboxDeviceReserveBufferSpace(int32_t) { return BLACKBOX_RESERVE_SUCCESS; }
 void blackboxOpen(void) {}
 void blackboxReplenishHeaderBudget(void) {}
-void blackboxWrite(uint8_t) {}
-int blackboxWriteString(const char *) { return 0; }
+void blackboxWrite(uint8_t value) { stubLog += (char)value; }
+int blackboxWriteString(const char *s) { stubLog += s; return strlen(s); }
 bool isBlackboxDeviceFull(void) { return false; }
-bool isBlackboxDeviceReady(void) { return false; }
+bool isBlackboxDeviceReady(void) { return stubDeviceReady; }
 
 failsafePhase_e failsafePhase(void) { return FAILSAFE_IDLE; }
 uint32_t getArmingBeepTimeMicros(void) { return 0; }

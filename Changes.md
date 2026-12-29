@@ -35,6 +35,7 @@ the APIs or flight performance.
 - FBUS/S.Port current sensor accumulates consumed capacity (#513)
 - Bus servo speed limit uses the real frame time; SBUS and F.Bus keep separate state (#515)
 - `MSP_COPY_PROFILE` reloads the correct rate profile (#520)
+- `MSP_SET_PASSTHROUGH` is answered with an error while armed; it disabled the motors (ESC modes) or blocked the main loop (serial modes)
 - `position_alt_source = DEFAULT` uses the GPS altitude: GPS-only boards no longer report an altitude of 0, and the armed baro drift correction against the GPS runs (#548)
 - CRSF custom telemetry `GPS_ALTITUDE` (0x1126) is sent in decimetres instead of centimetres (still S16), so it no longer stops at 327.67 m MSL; the range is now ±3276.7 m. Decoders must divide by 10 instead of 100 (#549)
 - `serialpassthrough`: dropping DTR now exits the passthrough on all MCUs with the `reset` option (#639), and only switches the pin when a PinIO is given; both keep working after USB re-enumerates
@@ -42,6 +43,8 @@ the APIs or flight performance.
 - `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
 - `MSP_COPY_PROFILE` replies with an error when nothing is copied: a profile index the board does not have, a profile onto itself, or an unknown profile type. These were acknowledged before. A request shorter than three bytes is refused too (#563)
 - A setting set back to its value from before an in-flight adjustment is saved again; the save after the disarm left the change detection on the old settings, so the write was skipped and the adjusted value came back (#652)
+- BEC temperature (Blackbox `Tbec`, telemetry sensor `BEC_TEMP`, SRXL and SBUS2 ESC telemetry) is only reported when the ESC sends one, otherwise it is 0: Hobbywing V4 showed the capacitor, FLYROTOR the motor and the FrSky RPM sensor its second temperature there. `ESC1_TEMP2` still has these values (#654)
+- `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
 
 ## Flight Performance
 

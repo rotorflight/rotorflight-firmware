@@ -66,6 +66,17 @@ static const char* const fbusSensorNames[] = {
 };
 
 static fbusGpsData_t fbusGps;
+
+// Latitude and longitude arrive in separate frames. A GPS sample is new once both
+// have been received since the last one was fed to the GPS.
+#define FBUS_GPS_NEW_LATITUDE   (1 << 0)
+#define FBUS_GPS_NEW_LONGITUDE  (1 << 1)
+#define FBUS_GPS_NEW_POSITION   (FBUS_GPS_NEW_LATITUDE | FBUS_GPS_NEW_LONGITUDE)
+static volatile uint8_t fbusGpsNewPosition;
+// Time of the last latitude or longitude. fbusGps.lastUpdateUs is refreshed by every
+// GPS value, so it cannot tell when a half position is too old to be completed.
+static timeUs_t fbusGpsPositionUs;
+
 static fbusServoData_t fbusServo;
 static fbusCurrentData_t fbusCurrent;
 static fbusEscData_t fbusEsc;
@@ -82,6 +93,8 @@ static fbusSensorForwardBuffer_t forwardBuffers[FBUS_SENSOR_MAX_FORWARD_BUFFERS]
 void fbusSensorInit(void)
 {
     memset(&fbusGps, 0, sizeof(fbusGpsData_t));
+    fbusGpsNewPosition = 0;
+    fbusGpsPositionUs = 0;
     memset(&fbusServo, 0, sizeof(fbusServoData_t));
     memset(&fbusCurrent, 0, sizeof(fbusCurrentData_t));
     memset(&fbusEsc, 0, sizeof(fbusEscData_t));
@@ -509,9 +522,12 @@ bool fbusSensorProcessDataWithSource(uint8_t physicalId, uint16_t appId, uint32_
         if (appId >= FBUS_GPS_LATITUDE_BASE && appId <= (FBUS_GPS_LATITUDE_BASE + 0x0F)) {
             if (data & FBUS_GPS_LAT_LON_BIT31) {
                 fbusGps.longitude = fbusGpsConvertLatLon(data);
+                fbusGpsNewPosition |= FBUS_GPS_NEW_LONGITUDE;
             } else {
                 fbusGps.latitude = fbusGpsConvertLatLon(data);
+                fbusGpsNewPosition |= FBUS_GPS_NEW_LATITUDE;
             }
+            fbusGpsPositionUs = currentTimeUs;
             fbusGps.hasPosition = true;
             fbusGps.lastUpdateUs = currentTimeUs;  
 
@@ -697,13 +713,22 @@ void fbusSensorObservePhysicalId(uint8_t physicalId)
 
 void fbusSensorUpdate(timeUs_t currentTimeUs)
 {
-    if (fbusGps.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusGps.lastUpdateUs) > 1000000) {
-        fbusGps.hasPosition = false;
-        fbusGps.hasAltitude = false;
-        fbusGps.hasSpeed = false;
-        fbusGps.hasCourse = false;
-        fbusGps.hasTime = false;
-        fbusGps.hasDate = false;
+    // F.Bus frames are parsed in the UART RX callback: check and expire in one block, so
+    // that a value received in between is not cleared.
+    ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+        if (fbusGps.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusGps.lastUpdateUs) > 1000000) {
+            fbusGps.hasPosition = false;
+            fbusGps.hasAltitude = false;
+            fbusGps.hasSpeed = false;
+            fbusGps.hasCourse = false;
+            fbusGps.hasTime = false;
+            fbusGps.hasDate = false;
+        }
+
+        // A latitude must not pair with a much later longitude, or the other way round
+        if (fbusGpsNewPosition && cmpTimeUs(currentTimeUs, fbusGpsPositionUs) > 1000000) {
+            fbusGpsNewPosition = 0;
+        }
     }
     
     if (fbusServo.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusServo.lastUpdateUs) > 1000000) {
@@ -733,27 +758,42 @@ void fbusSensorUpdate(timeUs_t currentTimeUs)
 #ifdef USE_GPS
     if (gpsUsesFbusTransport()) {
         if (fbusGps.hasPosition) {
-            gpsSol.llh.lat = fbusGps.latitude;
-            gpsSol.llh.lon = fbusGps.longitude;
+            // Feed each new position once, as a serial GPS does: onGpsNewData() and
+            // GPS rescue treat every GPS_MSP_UPDATE as a new sample.
+            fbusGpsData_t gps;
+            bool newPosition = false;
 
-            if (fbusGps.hasAltitude) {
-                gpsSol.llh.altCm = fbusGps.altitudeCm;
+            ATOMIC_BLOCK(NVIC_PRIO_MAX) {
+                if ((fbusGpsNewPosition & FBUS_GPS_NEW_POSITION) == FBUS_GPS_NEW_POSITION) {
+                    fbusGpsNewPosition = 0;
+                    memcpy(&gps, &fbusGps, sizeof(gps));
+                    newPosition = true;
+                }
             }
 
-            if (fbusGps.hasSpeed) {
-                gpsSol.groundSpeed = fbusGpsConvertSpeed(fbusGps.speedMilliKnots);
-                gpsSol.speed3d = gpsSol.groundSpeed;
-            }
+            if (newPosition) {
+                gpsSol.llh.lat = gps.latitude;
+                gpsSol.llh.lon = gps.longitude;
 
-            if (fbusGps.hasCourse) {
-                gpsSol.groundCourse = fbusGps.courseDeg;
-            }
+                if (gps.hasAltitude) {
+                    gpsSol.llh.altCm = gps.altitudeCm;
+                }
 
-            gpsSol.numSat = 5;
-            gpsSol.hdop = 100;
-            gpsData.lastMessage = millis();
-            gpsSetFixState(true);
-            GPS_update |= GPS_MSP_UPDATE;
+                if (gps.hasSpeed) {
+                    gpsSol.groundSpeed = fbusGpsConvertSpeed(gps.speedMilliKnots);
+                    gpsSol.speed3d = gpsSol.groundSpeed;
+                }
+
+                if (gps.hasCourse) {
+                    gpsSol.groundCourse = gps.courseDeg;
+                }
+
+                gpsSol.numSat = 5;
+                gpsSol.hdop = 100;
+                gpsData.lastMessage = millis();
+                gpsSetFixState(true);
+                GPS_update |= GPS_MSP_UPDATE;
+            }
         } else {
             sensorsClear(SENSOR_GPS);
             gpsSetFixState(false);
