@@ -36,6 +36,7 @@
 
 static bool standardBoardAlignment = true;     // board orientation correction
 static fp_rotationMatrix_t boardRotation;
+static uint16_t boardAlignmentKey;             // identifies the alignment in use
 
 static inline bool isBoardAlignmentStandard(const boardAlignment_t *boardAlignment)
 {
@@ -46,6 +47,11 @@ void initBoardAlignment(const boardAlignment_t *boardAlignment)
 {
     // May be called again at runtime (board auto-align), so reset first
     standardBoardAlignment = true;
+
+    // 16 bits can't tell all alignments apart, for example 0/0/0 and 0/1/-41.
+    // With an odd factor per axis, a change of a single axis always changes the key.
+    boardAlignmentKey = (boardAlignment->rollDegrees * 41 + boardAlignment->pitchDegrees) * 41 +
+        boardAlignment->yawDegrees;
 
     if (isBoardAlignmentStandard(boardAlignment)) {
         return;
@@ -59,6 +65,11 @@ void initBoardAlignment(const boardAlignment_t *boardAlignment)
     buildRotationMatrix(&rotationAngles, &boardRotation);
 
     standardBoardAlignment = false;
+}
+
+uint16_t getBoardAlignmentKey(void)
+{
+    return boardAlignmentKey;
 }
 
 static inline void alignBoard(float *vec)
