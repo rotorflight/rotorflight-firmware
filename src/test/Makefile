@@ -371,6 +371,23 @@ scheduler_unittest_SRC := \
 scheduler_unittest_DEFINES := \
 		USE_OSD=
 
+sensor_acceleration_unittest_SRC := \
+		$(USER_DIR)/sensors/acceleration.c \
+		$(USER_DIR)/sensors/acceleration_init.c \
+		$(USER_DIR)/sensors/boardalignment.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/sensor_alignment.c \
+		$(USER_DIR)/drivers/accgyro/accgyro_fake.c \
+		$(USER_DIR)/pg/accel.c \
+		$(USER_DIR)/pg/boardalignment.c \
+		$(USER_DIR)/pg/gyrodev.c \
+		$(USER_DIR)/pg/pg.c
+
+sensor_acceleration_unittest_DEFINES := USE_FAKE_ACC=
+
 sensor_gyro_unittest_SRC := \
 		$(USER_DIR)/sensors/gyro.c \
 		$(USER_DIR)/sensors/gyro_init.c \

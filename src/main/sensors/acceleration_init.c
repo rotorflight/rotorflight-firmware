@@ -96,14 +96,32 @@
 FAST_DATA_ZERO_INIT accelerationRuntime_t accelerationRuntime;
 
 
+// The trims are taken in the aligned frame, so they only fit the board alignment they were taken with.
+// This is the alignment in use: the parameters can already hold another one (CLI, or MSP while armed).
+// 0x8000 keeps right angles up to 360 degrees off the key stored without the alignment.
+static int16_t getCalibrationKey(void)
+{
+    const uint16_t old_key = accelerationRuntime.calibrationKey;
+    uint16_t key = old_key + 0x8000 + getBoardAlignmentKey();
+
+    // Valid key can't be 0 or 1, nor the key stored without the alignment: accInit() accepts that for any alignment.
+    // Moving away from them makes a few more alignments share a key, for example 19/20/9 and -19/-20/-8.
+    key = MAX(key, 2);
+    if (key == old_key) {
+        key++;
+    }
+
+    return key;
+}
+
 static void setConfigCalibrationCompleted(void)
 {
-    accelerometerConfigMutable()->accZero.values.calibrationCompleted = accelerationRuntime.calibrationKey;
+    accelerometerConfigMutable()->accZero.values.calibrationCompleted = getCalibrationKey();
 }
 
 bool accHasBeenCalibrated(void)
 {
-    return accelerometerConfig()->accZero.values.calibrationCompleted == accelerationRuntime.calibrationKey;
+    return accelerometerConfig()->accZero.values.calibrationCompleted == getCalibrationKey();
 }
 
 void accResetRollAndPitchTrims(void)
@@ -398,13 +416,18 @@ bool accInit(uint16_t accSampleRateHz)
     acc.sampleRateHz = accSampleRateHz;
 
     // Valid key can't be 0 or 1
-#if defined(SIMULATOR_BUILD)
+#if defined(SIMULATOR_BUILD) || defined(UNIT_TEST)
     // No UID_BASE in a process: use the target's fixed U_ID_x values.
     const uint32_t uid[3] = { U_ID_0, U_ID_1, U_ID_2 };
     accelerationRuntime.calibrationKey = (crc16_ccitt_update(0, (void *)uid, sizeof(uid)) % 65521) + 2;
 #else
     accelerationRuntime.calibrationKey = (crc16_ccitt_update(0, (void *)UID_BASE, 12) % 65521) + 2;
 #endif
+
+    // A calibration stored without the board alignment in the key stays valid
+    if (accelerometerConfig()->accZero.values.calibrationCompleted == accelerationRuntime.calibrationKey) {
+        setConfigCalibrationCompleted();
+    }
 
     accInitFilters();
 
@@ -436,6 +459,13 @@ void performAcclerationCalibration(rollAndPitchTrims_t *rollAndPitchTrims)
     UNUSED(rollAndPitchTrims);
 
     static int32_t a[3];
+    static uint16_t alignmentKey;
+
+    // Start again if the alignment has changed on the way: don't mix samples from different frames
+    if (alignmentKey != getBoardAlignmentKey()) {
+        alignmentKey = getBoardAlignmentKey();
+        accStartCalibration();
+    }
 
     for (int axis = 0; axis < 3; axis++) {
 
