@@ -6,7 +6,8 @@ SITL smoke test: build output in, pass/fail out.
 
 Runs the SITL executable in a fresh temporary directory and checks, in order:
 
-  1. first start: no eeprom.bin yet, defaults are written, the process exits 0
+  1. first start: no eeprom.bin yet, defaults are written, the process exits 0;
+     the same with saved defaults that have a record of another version (a firmware update)
   2. MSP on TCP 5761: FC variant RTFL, board SITL
   3. CLI: an ARM switch on AUX1 is set and saved (the save ends the process)
   4. with a level FDM feed on UDP 9003 and RC frames over MSP RX:
@@ -28,6 +29,7 @@ inherits it and moves its own ports the same way), so several runs can share a h
 SITL_LOOP_SLEEP_US is passed through to the SITL (see target/SITL/target.c).
 """
 
+import binascii
 import os
 import queue
 import shutil
@@ -341,6 +343,18 @@ def hold(msp, throttle, aux1, seconds):
     return msp.status()
 
 
+def change_record_version(data):
+    """The eeprom.bin contents with another version in the first record, and a matching CRC."""
+    data = bytearray(data)
+    data[2 + 4] ^= 1                    # config header; record: size, pgn (16 bit each), version, flags
+    end = 2
+    while struct.unpack_from("<H", data, end)[0]:
+        end += struct.unpack_from("<H", data, end)[0]
+    end += 2                            # the terminator
+    struct.pack_into(">H", data, end, binascii.crc_hqx(bytes(data[:end]), 0xFFFF) ^ 0xFFFF)
+    return bytes(data)
+
+
 def run(elf, rundir):
     # 1. first start writes the defaults and exits
     sitl = Sitl(elf, rundir, "1-first-start")
@@ -350,6 +364,21 @@ def run(elf, rundir):
     if rc != 0 or not os.path.isfile(eeprom):
         raise Failure("first start: exit %s, eeprom.bin %s" % (rc, "written" if os.path.isfile(eeprom) else "missing"))
     log("PASS first start: exit 0, eeprom.bin %d bytes" % os.path.getsize(eeprom))
+
+    # Defaults that were never changed: if they are not written again, every start resets
+    with open(eeprom, "rb") as f:
+        defaults = f.read()
+    with open(eeprom, "wb") as f:
+        f.write(change_record_version(defaults))
+    sitl = Sitl(elf, rundir, "1-other-version")
+    rc = sitl.wait(30)
+    sitl.stop()
+    with open(eeprom, "rb") as f:
+        rewritten = f.read() == defaults
+    if rc != 0 or not rewritten:
+        raise Failure("saved defaults with another record version: exit %s, defaults %s"
+                      % (rc, "written" if rewritten else "not written, the next start resets again"))
+    log("PASS saved defaults with another record version: exit 0, defaults written")
 
     # 2. identity, 3. ARM switch on AUX1 via the CLI
     sitl = Sitl(elf, rundir, "2-config")
