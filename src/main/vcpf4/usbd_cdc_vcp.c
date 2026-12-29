@@ -83,8 +83,8 @@ CDC_IF_Prop_TypeDef VCP_fops = {VCP_Init, VCP_DeInit, VCP_Ctrl, VCP_DataTx, VCP_
 static uint16_t VCP_Init(void)
 {
     bDeviceState = CONFIGURED;
-    ctrlLineStateCb = NULL;
-    baudRateCb = NULL;
+    // The line state and baud rate callbacks are kept, so that serial passthrough
+    // still works after the host has re-enumerated the device.
     return USBD_OK;
 }
 

@@ -363,6 +363,11 @@ static void mspRebootFn(serialPort_t *serialPort)
 {
     UNUSED(serialPort);
 
+    // Last check before the reset, whichever path the request came on
+    if (ARMING_FLAG(ARMED)) {
+        return;
+    }
+
     switch (rebootMode) {
     case MSP_REBOOT_FIRMWARE:
         systemReset(RESET_NONE);
@@ -404,10 +409,6 @@ static void mspRebootFn(serialPort_t *serialPort)
 void mspReboot(dispatchEntry_t* self)
 {
     UNUSED(self);
-
-    if (ARMING_FLAG(ARMED)) {
-        return;
-    }
 
     mspRebootFn(NULL);
 }
@@ -2831,6 +2832,10 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         }
         break;        
     case MSP_REBOOT:
+        if (ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+
         if (sbufBytesRemaining(src)) {
             rebootMode = sbufReadU8(src);
 
@@ -3085,22 +3090,32 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP_COPY_PROFILE:
+        if (dataSize < 3) {
+            return MSP_RESULT_ERROR;
+        }
         value = sbufReadU8(src);        // 0 = pid profile, 1 = control rate profile
         uint8_t dstProfileIndex = sbufReadU8(src);
         uint8_t srcProfileIndex = sbufReadU8(src);
         if (value == 0) {
-            pidCopyProfile(dstProfileIndex, srcProfileIndex);
+            if (!pidCopyProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentPidProfileIndex()) {
                 changePidProfile(dstProfileIndex);
             }
         }
         else if (value == 1) {
-            copyControlRateProfile(dstProfileIndex, srcProfileIndex);
+            if (!copyControlRateProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentControlRateProfileIndex()) {
               changeControlRateProfile(dstProfileIndex);
             }
+        }
+        else {
+            return MSP_RESULT_ERROR;
         }
         break;
 
@@ -4877,8 +4892,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
     } else if (cmdMSP == MSP_SET_PASSTHROUGH) {
-        mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
-        ret = MSP_RESULT_ACK;
+        // Passthrough disables the motors or blocks the main loop
+        if (ARMING_FLAG(ARMED)) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
+            ret = MSP_RESULT_ACK;
+        }
 #ifdef USE_FLASHFS
     } else if (cmdMSP == MSP_DATAFLASH_READ) {
         mspFcDataFlashReadCommand(dst, src);
