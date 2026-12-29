@@ -78,6 +78,8 @@ typedef struct
     float yawDynamicDeadband;
     float yawDynamicDeadbandGain;
 
+    float collectiveCurve[COLLECTIVE_CURVE_POINTS];
+
     pt1Filter_t yawDynamicSepointLPF;
     difFilter_t yawDynamicSepointDiff;
 
@@ -232,6 +234,11 @@ INIT_CODE void setpointInitProfile(void)
     difFilterUpdate(&sp.yawDynamicSepointDiff, currentControlRateProfile->yaw_dynamic_deadband_cutoff, pidGetPidFrequency());
     pt1FilterUpdate(&sp.yawDynamicSepointLPF, currentControlRateProfile->yaw_dynamic_deadband_filter / 10.0f, pidGetPidFrequency());
 
+    // The CLI does not range check arrays
+    for (int i = 0; i < COLLECTIVE_CURVE_POINTS; i++) {
+        sp.collectiveCurve[i] = constrain(currentControlRateProfile->collective_curve[i], -100, 100) / 100.0f;
+    }
+
     sp.polarCoord = currentControlRateProfile->cyclic_polar;
 
     if (currentControlRateProfile->cyclic_ring) {
@@ -277,6 +284,19 @@ static float applyYawDynamicRange(float setpoint)
     return setpoint;
 }
 
+static float applyCollectiveCurve(float stick)
+{
+    const int bins = COLLECTIVE_CURVE_POINTS - 1;
+
+    const float x = (constrainf(stick, -1, 1) + 1) * bins / 2;
+    const int index = MIN((int)x, bins - 1);
+
+    const float a = sp.collectiveCurve[index];
+    const float b = sp.collectiveCurve[index + 1];
+
+    return a + (x - index) * (b - a);
+}
+
 void setpointUpdate(void)
 {
     float SP[4];
@@ -285,6 +305,10 @@ void setpointUpdate(void)
         SP[axis] = getRcDeflection(axis);
         DEBUG_AXIS(SETPOINT, axis, 0, SP[axis] * 1000);
     }
+
+    // Applied first, so that the liftoff detection sees the real collective, and
+    // the smoothing covers the curve corners and rate profile changes
+    SP[FD_COLL] = applyCollectiveCurve(SP[FD_COLL]);
 
     airborneUpdate(SP);
 

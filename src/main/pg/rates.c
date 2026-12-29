@@ -25,7 +25,7 @@
 #include "config/config_reset.h"
 
 
-PG_REGISTER_ARRAY_WITH_RESET_FN(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRateProfiles, PG_CONTROL_RATE_PROFILES, 4);
+PG_REGISTER_ARRAY_WITH_RESET_FN(controlRateConfig_t, CONTROL_RATE_PROFILE_COUNT, controlRateProfiles, PG_CONTROL_RATE_PROFILES, 5);
 
 void pgResetFn_controlRateProfiles(controlRateConfig_t *controlRateConfig)
 {
@@ -69,6 +69,7 @@ void pgResetFn_controlRateProfiles(controlRateConfig_t *controlRateConfig)
             .yaw_dynamic_deadband_gain = 10,
             .yaw_dynamic_deadband_cutoff = 50,
             .yaw_dynamic_deadband_filter = 60,
+            .collective_curve = { -100, -75, -50, -25, 0, 25, 50, 75, 100 },
         );
     }
 }
