@@ -1380,8 +1380,9 @@ static void cliAuxName(const char *cmdName, char *cmdline)
         return;
     }
 
-    const int channel = atoi(cmdline);
-    if (channel < 1 || channel > MAX_AUX_CHANNEL_COUNT) {
+    char *end;
+    const int channel = strtol(cmdline, &end, 10);
+    if ((*end && *end != ' ') || channel < 1 || channel > MAX_AUX_CHANNEL_COUNT) {
         cliShowArgumentRangeError(cmdName, "CHANNEL", 1, MAX_AUX_CHANNEL_COUNT);
         return;
     }

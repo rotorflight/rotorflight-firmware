@@ -194,8 +194,8 @@ TEST(CLIUnittest, TestAuxChannelNameRefused)
 {
     EXPECT_TRUE(setName(3, "Rescue"));
 
-    // Too long, not printable ASCII, and a '#', which would start a CLI comment
-    for (const char *bad : { "ThirteenChars", "Tab\there", "H\xC3\xB6he", "Bank #2" }) {
+    // Too long, not printable ASCII, and '#' and '?', which the CLI would not take back
+    for (const char *bad : { "ThirteenChars", "Tab\there", "H\xC3\xB6he", "Bank #2", "Bank?" }) {
         EXPECT_FALSE(setName(3, bad));
         EXPECT_STREQ("Rescue", auxChannelNames(3)->name);
     }

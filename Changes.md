@@ -74,7 +74,7 @@ throttle curve and headspeed before the first flight (#567).
 
 ### MSP2_GET_AUX_CHANNEL_NAMES / MSP2_SET_AUX_CHANNEL_NAME
 
-- new, 0x5F1A / 0x5F1B: the AUX channel names. GET returns the channel count (U8, 13), the name length (U8, 12), then 12 zero-padded ASCII bytes per channel. SET takes the channel (U8, 0 = AUX1) and up to 12 bytes of name; no bytes clears it. A longer name, a character outside printable ASCII or a `#` is refused
+- new, 0x5F1A / 0x5F1B: the AUX channel names. GET returns the channel count (U8, 13), the name length (U8, 12), then 12 zero-padded ASCII bytes per channel. SET takes the channel (U8, 0 = AUX1) and up to 12 bytes of name; no bytes clears it. A longer name, a character outside printable ASCII, a `#` or a `?` is refused
 
 ### MSP_PID_PROFILE / MSP_SET_PID_PROFILE
 

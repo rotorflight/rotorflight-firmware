@@ -40,6 +40,6 @@ PG_DECLARE_ARRAY(auxChannelName_t, MAX_AUX_CHANNEL_COUNT, auxChannelNames);
 // Sets the name of AUX channel `index` (0 = AUX1) from `len` bytes of `name`, which need
 // not be NUL-terminated. Outer spaces are dropped. An empty name or "-" clears it.
 // Returns false and keeps the old name if the new one is longer than
-// AUX_CHANNEL_NAME_LENGTH, or has a character outside printable ASCII or a '#', which
-// the CLI would read as the start of a comment.
+// AUX_CHANNEL_NAME_LENGTH, or has a character the CLI would not take back from a dump:
+// anything outside printable ASCII, '#' (starts a comment) or '?' (completes a command).
 bool setAuxChannelName(uint8_t index, const char *name, unsigned len);

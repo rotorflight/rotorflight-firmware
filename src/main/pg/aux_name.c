@@ -47,7 +47,7 @@ bool setAuxChannelName(uint8_t index, const char *name, unsigned len)
         return false;
     }
     for (unsigned i = 0; i < len; i++) {
-        if (name[i] < 0x20 || name[i] > 0x7E || name[i] == '#') {
+        if (name[i] < 0x20 || name[i] > 0x7E || name[i] == '#' || name[i] == '?') {
             return false;
         }
     }
