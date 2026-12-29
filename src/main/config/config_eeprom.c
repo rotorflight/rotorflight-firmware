@@ -43,6 +43,9 @@
 
 static uint16_t eepromConfigSize;
 
+// The last load found a record missing or with another version
+static bool eepromRecordsStale = false;
+
 typedef enum {
     CR_CLASSICATION_SYSTEM   = 0,
     CR_CLASSICATION_PROFILE_LAST = CR_CLASSICATION_SYSTEM,
@@ -391,6 +394,9 @@ bool loadEEPROM(void)
         *reg->fnv_hash = fnv_update(FNV_OFFSET_BASIS, reg->address, pgSize(reg));
     }
 
+    // The hashes of such records are those of the defaults: they can't tell that the EEPROM is outdated
+    eepromRecordsStale = !success;
+
     return success;
 }
 
@@ -409,7 +415,7 @@ static void updateStoredHashes(void)
 
 static bool writeSettingsToEEPROM(void)
 {
-    bool dirtyConfig = !isEEPROMVersionValid() || !isEEPROMStructureValid();
+    bool dirtyConfig = eepromRecordsStale || !isEEPROMVersionValid() || !isEEPROMStructureValid();
 
     configHeader_t header = {
         .eepromConfigVersion =  EEPROM_CONF_VERSION,

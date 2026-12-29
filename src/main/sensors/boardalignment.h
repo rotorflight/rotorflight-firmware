@@ -30,3 +30,4 @@ void alignSensorRotationOnly(float *dest, uint8_t rotation);
 void alignSensorViaRotation(float *dest, uint8_t rotation);
 
 void initBoardAlignment(const boardAlignment_t *boardAlignment);
+uint16_t getBoardAlignmentKey(void);

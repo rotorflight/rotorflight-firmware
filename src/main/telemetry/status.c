@@ -106,6 +106,14 @@ static bool overrideActive(void)
     return false;
 }
 
+// processRxModes() keeps these three exclusive.
+static telemetryFlightMode_e flightMode(void)
+{
+    return FLIGHT_MODE(ANGLE_MODE) ? TELEM_FLIGHT_MODE_ANGLE :
+        FLIGHT_MODE(HORIZON_MODE) ? TELEM_FLIGHT_MODE_HORIZON :
+        FLIGHT_MODE(TRAINER_MODE) ? TELEM_FLIGHT_MODE_TRAINER : TELEM_FLIGHT_MODE_ACRO;
+}
+
 uint32_t telemetrySystemStatus(void)
 {
     uint32_t status = 0;
@@ -163,6 +171,8 @@ uint32_t telemetrySystemConfig(void)
     config |= field(getCurrentControlRateProfileIndex() + 1, TELEM_CONFIG_PROFILE_MASK, TELEM_CONFIG_RATES_PROFILE_SHIFT);
     config |= field(getCurrentBatteryProfileIndex() + 1, TELEM_CONFIG_PROFILE_MASK, TELEM_CONFIG_BATTERY_PROFILE_SHIFT);
 
+    config |= field(flightMode(), TELEM_CONFIG_FLIGHT_MODE_MASK, TELEM_CONFIG_FLIGHT_MODE_SHIFT);
+
     if (isConfigDirty())
         config |= TELEM_CONFIG_DIRTY;
     if (isEepromWriteInProgress())
@@ -189,6 +199,11 @@ uint32_t telemetrySystemConfig(void)
         config |= TELEM_CONFIG_RPM_SOURCE_ACTIVE;
 
     config |= field(governorConfig()->gov_mode, TELEM_CONFIG_GOVERNOR_MODE_MASK, TELEM_CONFIG_GOVERNOR_MODE_SHIFT);
+
+    // The flags are listed in the order of criticalness: the lowest one set is the one to report
+    STATIC_ASSERT(ARMING_DISABLE_FLAGS_COUNT <= TELEM_CONFIG_ARMING_BLOCK_MASK, arming_block_field_too_small);
+    config |= field(__builtin_ffs(getArmingDisableFlags()),
+        TELEM_CONFIG_ARMING_BLOCK_MASK, TELEM_CONFIG_ARMING_BLOCK_SHIFT);
 
     return config;
 }
