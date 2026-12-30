@@ -428,7 +428,8 @@ void servoInit(void)
 
         for (jndex = 0; jndex < servoPwmCount; jndex++) {
             if (timer[jndex] && timer[index]->tim == timer[jndex]->tim) {
-                uint32_t maxpulse = servoParams(jndex)->mid + servoParams(jndex)->max;
+                // the longest pulse sent, which a max beyond the signal range does not reach
+                uint32_t maxpulse = servoParams(jndex)->mid + servoTravelMax(jndex);
                 uint32_t maxrate = MIN(servoParams(jndex)->rate, 950000 / maxpulse);  // 1000000 / (maxpulse +5%)
                 if (maxrate < update_rate)
                     update_rate = maxrate;

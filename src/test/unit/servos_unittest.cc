@@ -276,6 +276,24 @@ TEST_F(ServoTest, NarrowBandServoOnAPinKeepsItsRangeWithABus)
     EXPECT_EQ(0, saturated[3]);
 }
 
+TEST_F(ServoTest, RateIsNotCutForTravelTheOutputDoesNotReach)
+{
+    // 2000 + 1000 us would allow 316 Hz only, but the pulse stops at 2500 us
+    servoParams_SystemArray[1].mid = 2000;
+    servoParams_SystemArray[1].max = 1000;
+    init();
+    EXPECT_EQ(DEFAULT_SERVO_RATE, servoParams_SystemArray[0].rate);
+    EXPECT_EQ(DEFAULT_SERVO_RATE, servoParams_SystemArray[1].rate);
+
+    // a pulse that is sent still limits the rate of every servo on the timer: 950000 / 2500
+    servoParams_SystemArray[0].rate = 400;
+    servoParams_SystemArray[1].rate = 400;
+    servoParams_SystemArray[2].rate = 400;
+    servoParams_SystemArray[3].rate = 400;
+    init();
+    EXPECT_EQ(380, servoParams_SystemArray[0].rate);
+}
+
 TEST_F(ServoTest, CenterOutsideTheBusRangeIsHeldAtTheEdge)
 {
     // a 760us center on a servo that is only on the bus has no travel left
