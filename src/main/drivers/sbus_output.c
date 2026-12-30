@@ -79,9 +79,9 @@ float sbusOutGetServoValue(uint8_t channel)
 
 static uint16_t sbusOutConvertToSbus(uint8_t channel, float pwm)
 {
-    // The digital channels (CH17-18) are on at 1500us and above
+    // The digital channels (CH17-18)
     if (channel >= 16) {
-        return (pwm >= 1500) ? 1 : 0;
+        return busServoDigitalValue(pwm);
     }
 
     // Analog channels (CH1-16): the 11-bit channel value, see pg/bus_servo.h

@@ -58,7 +58,7 @@ typedef struct fbusMasterConfig_s {
     // ON = 460800 baud (FBUS), OFF = 115200 baud (F.Port2 speed)
     uint8_t baudFast;
 
-    // Channel count, busOutChannels_e (pg/bus_servo.h): 8, 16 or 24. 8 sends the
+    // Channel count, busOutChannels_e (pg/bus_servo.h): 8, 12, 16 or 24. 8 sends the
     // 8-channel frame, 16 the 16-channel frame with the digital channels
     // (CH17-18, S17-18), 24 the 24-channel frame.
     uint8_t channels;

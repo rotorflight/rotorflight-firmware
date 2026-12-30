@@ -186,12 +186,20 @@ TEST(FbusMasterChannelTest, AnalogChannelsUseTheBusScale)
     EXPECT_EQ(2047, fbusMasterConvertChannel(2500, false));
 }
 
-TEST(FbusMasterChannelTest, DigitalChannelsAreOnFrom1500)
+TEST(FbusMasterChannelTest, DigitalChannelsAreOnAbove1500)
 {
     EXPECT_EQ(0, fbusMasterConvertChannel(1000, true));
-    EXPECT_EQ(0, fbusMasterConvertChannel(1499, true));
-    EXPECT_EQ(1, fbusMasterConvertChannel(1500, true));
+    // an unused servo rests at 1500us: off
+    EXPECT_EQ(0, fbusMasterConvertChannel(1500, true));
+    EXPECT_EQ(1, fbusMasterConvertChannel(1501, true));
     EXPECT_EQ(1, fbusMasterConvertChannel(2000, true));
+}
+
+TEST_F(FbusMasterTest, DigitalChannelsAreOffAtRest)
+{
+    fbusMasterUpdate(testTimeUs);
+    EXPECT_EQ(992, sent()->c16.channels.chan15);
+    EXPECT_EQ(0, sent()->c16.channels.flags & (BIT(0) | BIT(1)));
 }
 
 TEST_F(FbusMasterTest, DigitalChannelsSetTheFlags)

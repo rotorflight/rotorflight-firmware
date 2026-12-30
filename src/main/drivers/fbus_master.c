@@ -605,9 +605,9 @@ static FAST_CODE void dataReceive(uint16_t c, void *data)
 
 uint16_t fbusMasterConvertChannel(float value, bool digital)
 {
-    // Digital channels (the two in the flags byte) are on at 1500us and above
+    // Digital channels (the two in the flags byte)
     if (digital) {
-        return (value >= 1500) ? 1 : 0;
+        return busServoDigitalValue(value);
     }
 
     // Analog channels: the 11-bit channel value, see pg/bus_servo.h

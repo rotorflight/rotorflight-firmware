@@ -43,8 +43,15 @@ static inline uint16_t busServoValue(float us)
     return constrain(value, 0, BUS_SERVO_VALUE_MAX);
 }
 
+// A digital channel (CH17-18) for a servo output in us: on above 1500us. An unused servo
+// rests at 1500us, which must be off.
+static inline uint16_t busServoDigitalValue(float us)
+{
+    return (us > 1500.0f) ? 1 : 0;
+}
+
 // Bus output channel count setting (sbus_out_channels, fbus_master_channels).
-// SBUS offers 8, 12 and 16; F.Bus 8, 16 and 24.
+// SBUS offers 8, 12 and 16; F.Bus 8, 12, 16 and 24.
 typedef enum {
     BUS_OUT_CHANNELS_8 = 0,
     BUS_OUT_CHANNELS_12,
@@ -60,7 +67,7 @@ uint8_t busOutChannelCount(uint8_t setting);
 uint8_t busOutChannelSetting(uint8_t count);
 
 // Servos a bus output with this many analog channels sends. The 16-channel
-// frame also has the two digital channels (CH17-18), on at 1500us and above,
+// frame also has the two digital channels (CH17-18), on above 1500us,
 // taken from S17 and S18.
 uint8_t busOutServoCount(uint8_t channels);
 

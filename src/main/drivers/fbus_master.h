@@ -116,7 +116,7 @@ uint16_t fbusMasterFrameRateHz(void);
 
 // Wire value of a channel for a servo output in us: the 11-bit value for an
 // analog channel (1500us = 992, see pg/bus_servo.h), 0/1 for one of the two
-// digital channels of the 16-channel frame (on at 1500us and above)
+// digital channels of the 16-channel frame (on above 1500us)
 uint16_t fbusMasterConvertChannel(float value, bool digital);
 
 // Init function
