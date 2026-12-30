@@ -5,6 +5,9 @@ on:
     tags:
       - 'snapshot/*'
 
+permissions:
+  contents: write
+
 jobs:
 
   build:
