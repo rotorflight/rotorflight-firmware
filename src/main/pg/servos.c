@@ -30,11 +30,8 @@
 #include "flight/servos.h"
 
 
-// ioTags went from MAX_SUPPORTED_SERVOS entries to the MAX_SUPPORTED_PWM_SERVOS that ever
-// had a pin. The version is kept on purpose: a stored config with the same version is copied
-// as far as it fits (pgLoad()), which keeps the servo pins, while a new version would reset
-// them to defaults that a unified target does not have.
-PG_REGISTER_WITH_RESET_FN(servoConfig_t, servoConfig, PG_SERVO_CONFIG, 1);
+// Version 2: pins for the MAX_SUPPORTED_PWM_SERVOS only, before for all servos
+PG_REGISTER_WITH_RESET_FN(servoConfig_t, servoConfig, PG_SERVO_CONFIG, 2);
 
 void pgResetFn_servoConfig(servoConfig_t *servoConfig)
 {
