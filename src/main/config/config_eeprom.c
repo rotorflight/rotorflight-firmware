@@ -43,6 +43,9 @@
 
 static uint16_t eepromConfigSize;
 
+// The last load found a record missing or with another version
+static bool eepromRecordsStale = false;
+
 typedef enum {
     CR_CLASSICATION_SYSTEM   = 0,
     CR_CLASSICATION_PROFILE_LAST = CR_CLASSICATION_SYSTEM,
@@ -391,12 +394,28 @@ bool loadEEPROM(void)
         *reg->fnv_hash = fnv_update(FNV_OFFSET_BASIS, reg->address, pgSize(reg));
     }
 
+    // The hashes of such records are those of the defaults: they can't tell that the EEPROM is outdated
+    eepromRecordsStale = !success;
+
     return success;
+}
+
+// Renew the hashes after a write, or the next one is compared against the settings of the last load.
+// Taken from the EEPROM, not from the settings: a save can fail and leave the previous copy, still
+// valid, in place. The settings then differ from it and the next write is not skipped.
+static void updateStoredHashes(void)
+{
+    PG_FOREACH(reg) {
+        const configRecord_t *rec = findEEPROM(reg, CR_CLASSICATION_SYSTEM);
+        if (rec) {
+            *reg->fnv_hash = fnv_update(FNV_OFFSET_BASIS, rec->pg, rec->size - offsetof(configRecord_t, pg));
+        }
+    }
 }
 
 static bool writeSettingsToEEPROM(void)
 {
-    bool dirtyConfig = !isEEPROMVersionValid() || !isEEPROMStructureValid();
+    bool dirtyConfig = eepromRecordsStale || !isEEPROMVersionValid() || !isEEPROMStructureValid();
 
     configHeader_t header = {
         .eepromConfigVersion =  EEPROM_CONF_VERSION,
@@ -476,6 +495,7 @@ void writeConfigToEEPROM(void)
 
 
     if (success && isEEPROMVersionValid() && isEEPROMStructureValid()) {
+        updateStoredHashes();
         return;
     }
 

@@ -78,7 +78,10 @@
 #define TELEM_CONFIG_BATTERY_PROFILE_SHIFT  6
 #define TELEM_CONFIG_PROFILE_MASK           0x7u
 
-// Bits 9-11 reserved (TV profile in Wingflight).
+#define TELEM_CONFIG_FLIGHT_MODE_SHIFT      9           // telemetryFlightMode_e, failsafe and rescue override it
+#define TELEM_CONFIG_FLIGHT_MODE_MASK       0x3u
+
+// Bit 11 reserved.
 
 #define TELEM_CONFIG_DIRTY                  (1u << 12)  // settings changed but not saved
 #define TELEM_CONFIG_SAVING                 (1u << 13)  // EEPROM write in progress
@@ -92,18 +95,28 @@
 // Bit 20 reserved (backup RX in Wingflight).
 
 #define TELEM_CONFIG_BLACKBOX_FULL          (1u << 21)
-#define TELEM_CONFIG_RPM_SOURCE_ACTIVE      (1u << 22)  // motor RPM telemetry is arriving
+#define TELEM_CONFIG_RPM_SOURCE_ACTIVE      (1u << 22)  // motor 1 has an RPM source configured
 
 #define TELEM_CONFIG_GOVERNOR_MODE_SHIFT    23          // govMode_e
 #define TELEM_CONFIG_GOVERNOR_MODE_MASK     0x7u
 
-// Bits 26-30 spare, bit 31 reserved.
+#define TELEM_CONFIG_ARMING_BLOCK_SHIFT     26          // most critical armingDisableFlags_e bit + 1, 0 = none
+#define TELEM_CONFIG_ARMING_BLOCK_MASK      0x1Fu
+
+// Bit 31 reserved.
 
 typedef enum {
     TELEM_GPS_FIX_NONE = 0,
     TELEM_GPS_FIX_OK,
     TELEM_GPS_FIX_HOME,             // fix, and home position captured
 } telemetryGpsFix_e;
+
+typedef enum {
+    TELEM_FLIGHT_MODE_ACRO = 0,
+    TELEM_FLIGHT_MODE_ANGLE,
+    TELEM_FLIGHT_MODE_HORIZON,
+    TELEM_FLIGHT_MODE_TRAINER,
+} telemetryFlightMode_e;
 
 uint32_t telemetrySystemStatus(void);
 uint32_t telemetrySystemConfig(void);

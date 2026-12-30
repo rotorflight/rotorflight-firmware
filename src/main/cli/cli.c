@@ -159,6 +159,7 @@ bool cliMode = false;
 #include "osd/osd.h"
 
 #include "pg/adc.h"
+#include "pg/aux_name.h"
 #include "pg/beeper.h"
 #include "pg/beeper_dev.h"
 #include "pg/board.h"
@@ -1086,9 +1087,11 @@ static void cliShowArgumentRangeError(const char *cmdName, char *name, int min, 
     }
 }
 
+// NULL when there is no further argument, also when currentArg already is NULL,
+// so callers can step through the arguments of an incomplete command.
 static const char *nextArg(const char *currentArg)
 {
-    const char *ptr = strchr(currentArg, ' ');
+    const char *ptr = currentArg ? strchr(currentArg, ' ') : NULL;
     while (ptr && *ptr == ' ') {
         ptr++;
     }
@@ -1292,7 +1295,7 @@ static void cliAux(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
+        if (i >= 0 && i < MAX_MODE_ACTIVATION_CONDITION_COUNT) {
             modeActivationCondition_t *mac = modeActivationConditionsMutable(i);
             uint8_t validArgumentCount = 0;
             ptr = nextArg(ptr);
@@ -1354,6 +1357,48 @@ static void cliAux(const char *cmdName, char *cmdline)
     }
 }
 
+static void printAuxName(dumpFlags_t dumpMask, const auxChannelName_t *names, const auxChannelName_t *defaultNames, const char *headingStr)
+{
+    const char *format = "auxname %u %s";
+    headingStr = cliPrintSectionHeading(dumpMask, false, headingStr);
+    for (uint32_t i = 0; i < MAX_AUX_CHANNEL_COUNT; i++) {
+        const char *name = names[i].name;
+        bool equalsDefault = false;
+        if (defaultNames) {
+            const char *defaultName = defaultNames[i].name;
+            equalsDefault = !strcmp(name, defaultName);
+            headingStr = cliPrintSectionHeading(dumpMask, !equalsDefault, headingStr);
+            cliDefaultPrintLinef(dumpMask, equalsDefault, format, i + 1, defaultName[0] ? defaultName : emptyName);
+        }
+        cliDumpPrintLinef(dumpMask, equalsDefault, format, i + 1, name[0] ? name : emptyName);
+    }
+}
+
+// Channels count from 1 here, like the AUX1, AUX2... labels the names go with.
+static void cliAuxName(const char *cmdName, char *cmdline)
+{
+    if (isEmpty(cmdline)) {
+        printAuxName(DUMP_MASTER, auxChannelNames(0), NULL, NULL);
+        return;
+    }
+
+    char *end;
+    const int channel = strtol(cmdline, &end, 10);
+    if ((*end && *end != ' ') || channel < 1 || channel > MAX_AUX_CHANNEL_COUNT) {
+        cliShowArgumentRangeError(cmdName, "CHANNEL", 1, MAX_AUX_CHANNEL_COUNT);
+        return;
+    }
+
+    const char *newName = nextArg(cmdline);
+    if (newName && !setAuxChannelName(channel - 1, newName, strlen(newName))) {
+        cliPrintErrorLinef(cmdName, "NAME MUST BE 1-%d CHARACTERS OR '-' FOR EMPTY", AUX_CHANNEL_NAME_LENGTH);
+        return;
+    }
+
+    const char *name = auxChannelNames(channel - 1)->name;
+    cliPrintLinef("auxname %u %s", channel, name[0] ? name : emptyName);
+}
+
 static void printSerial(dumpFlags_t dumpMask, const serialConfig_t *serialConfig, const serialConfig_t *serialConfigDefault, const char *headingStr)
 {
     const char *format = "serial %d %d %ld %ld %ld %ld";
@@ -1386,7 +1431,7 @@ static void printSerial(dumpFlags_t dumpMask, const serialConfig_t *serialConfig
     }
 }
 
-static void cliSerial(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliSerial(const char *cmdName, char *cmdline)
 {
     const char *format = "serial %d %d %ld %ld %ld %ld";
     if (isEmpty(cmdline)) {
@@ -1478,20 +1523,22 @@ static void cliSerial(const char *cmdName, char *cmdline)
 }
 
 #if defined(USE_SERIAL_PASSTHROUGH)
-static void cbCtrlLine(void *context, uint16_t ctrl)
+static void cbCtrlLineReset(void *context, uint16_t ctrl)
 {
-#ifdef USE_PINIO
-    int contextValue = (int)(intptr_t)context;
-    if (contextValue) {
-        pinioSet(contextValue - 1, !(ctrl & CTRL_LINE_STATE_DTR));
-    } else
-#endif /* USE_PINIO */
     UNUSED(context);
 
     if (!(ctrl & CTRL_LINE_STATE_DTR)) {
         systemResetHard();
     }
 }
+
+#ifdef USE_PINIO
+static void cbCtrlLinePinio(void *context, uint16_t ctrl)
+{
+    // The PinIO number is 1-based, as given on the command line
+    pinioSet((int)(intptr_t)context - 1, !(ctrl & CTRL_LINE_STATE_DTR));
+}
+#endif /* USE_PINIO */
 
 static int cliParseSerialMode(const char *tok)
 {
@@ -1663,13 +1710,16 @@ static void cliSerialPassthrough(const char *cmdName, char *cmdline)
 
     cliPrintLinef("Forwarding, power cycle %sto exit.", resetMessage);
 
-    if ((ports[1].id == SERIAL_PORT_USB_VCP) && (port1ResetOnDtr
+    // Register control line state callback
+    if (ports[1].id == SERIAL_PORT_USB_VCP) {
+        if (port1ResetOnDtr) {
+            serialSetCtrlLineStateCb(ports[1].port, cbCtrlLineReset, NULL);
+        }
 #ifdef USE_PINIO
-        || port1PinioDtr
+        else if (port1PinioDtr) {
+            serialSetCtrlLineStateCb(ports[1].port, cbCtrlLinePinio, (void *)(intptr_t)port1PinioDtr);
+        }
 #endif /* USE_PINIO */
-        )) {
-        // Register control line state callback
-        serialSetCtrlLineStateCb(ports[0].port, cbCtrlLine, (void *)(intptr_t)(port1PinioDtr));
     }
 
 // XXX Review ESC pass through under refactored motor handling
@@ -1747,7 +1797,7 @@ static void printAdjustmentRange(dumpFlags_t dumpMask, const adjustmentRange_t *
     }
 }
 
-static void cliAdjustmentRange(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliAdjustmentRange(const char *cmdName, char *cmdline)
 {
     const char *format = "adjfunc %u %u %u %u %u %u %u %u %u %u %u %d %d";
     const char *ptr;
@@ -1758,7 +1808,7 @@ static void cliAdjustmentRange(const char *cmdName, char *cmdline)
     } else {
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_ADJUSTMENT_RANGE_COUNT) {
+        if (i >= 0 && i < MAX_ADJUSTMENT_RANGE_COUNT) {
             adjustmentRange_t *ar = adjustmentRangesMutable(i);
             uint8_t validArgumentCount = 0;
 
@@ -1864,7 +1914,7 @@ static void printLed(dumpFlags_t dumpMask, const ledConfig_t *ledConfigs, const 
     }
 }
 
-static void cliLed(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliLed(const char *cmdName, char *cmdline)
 {
     const char *format = "led %u %s";
     char ledConfigBuffer[20];
@@ -1878,7 +1928,7 @@ static void cliLed(const char *cmdName, char *cmdline)
         i = atoi(ptr);
         if (i >= 0 && i < LED_MAX_STRIP_LENGTH) {
             ptr = nextArg(cmdline);
-            if (parseLedStripConfig(i, ptr)) {
+            if (ptr && parseLedStripConfig(i, ptr)) {
                 generateLedConfig((ledConfig_t *)&ledStripStatusModeConfig()->ledConfigs[i], ledConfigBuffer, sizeof(ledConfigBuffer));
                 cliDumpPrintLinef(0, false, format, i, ledConfigBuffer);
             } else {
@@ -1907,7 +1957,7 @@ static void printColor(dumpFlags_t dumpMask, const hsvColor_t *colors, const hsv
     }
 }
 
-static void cliColor(const char *cmdName, char *cmdline)
+STATIC_UNIT_TESTED void cliColor(const char *cmdName, char *cmdline)
 {
     const char *format = "color %u %d,%u,%u";
     if (isEmpty(cmdline)) {
@@ -1915,9 +1965,9 @@ static void cliColor(const char *cmdName, char *cmdline)
     } else {
         const char *ptr = cmdline;
         const int i = atoi(ptr);
-        if (i < LED_CONFIGURABLE_COLOR_COUNT) {
+        if (i >= 0 && i < LED_CONFIGURABLE_COLOR_COUNT) {
             ptr = nextArg(cmdline);
-            if (parseColor(i, ptr)) {
+            if (ptr && parseColor(i, ptr)) {
                 const hsvColor_t *color = &ledStripStatusModeConfig()->colors[i];
                 cliDumpPrintLinef(0, false, format, i, color->h, color->s, color->v);
             } else {
@@ -2863,12 +2913,16 @@ static void cliFlashRead(const char *cmdName, char *cmdline)
 
 static void cliFlashEraseSector(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
+    // Without this, a bare command would erase the sector at address 0
+    if (isEmpty(cmdline)) {
+        cliShowInvalidArgumentCountError(cmdName);
+        return;
+    }
 
     const char *ptr = cmdline;
     uint32_t address = atoi(ptr);
     ptr = nextArg(cmdline);
-    uint32_t length = atoi(ptr);
+    uint32_t length = ptr ? atoi(ptr) : 0;
 
     const uint32_t sectorSize = flashGetGeometry()->sectorSize;
     const uint32_t totalSize = flashGetGeometry()->totalSize;
@@ -2980,7 +3034,7 @@ static void cliVtx(const char *cmdName, char *cmdline)
 #endif
         ptr = cmdline;
         i = atoi(ptr++);
-        if (i < MAX_CHANNEL_ACTIVATION_CONDITION_COUNT) {
+        if (i >= 0 && i < MAX_CHANNEL_ACTIVATION_CONDITION_COUNT) {
             vtxChannelActivationCondition_t *cac = &vtxConfigMutable()->vtxChannelActivationConditions[i];
             uint8_t validArgumentCount = 0;
             ptr = nextArg(ptr);
@@ -3957,10 +4011,11 @@ static void cliExit(const char *cmdName, char *cmdline)
 #ifdef USE_GPS
 static void cliGpsPassthrough(const char *cmdName, char *cmdline)
 {
-    UNUSED(cmdName);
     UNUSED(cmdline);
 
-    gpsEnablePassthrough(cliPort);
+    if (!gpsEnablePassthrough(cliPort)) {
+        cliPrintErrorLinef(cmdName, "GPS passthrough needs a GPS UART");
+    }
 }
 #endif
 
@@ -6524,6 +6579,8 @@ static void printConfig(const char *cmdName, char *cmdline, bool doDiff)
 
             printAux(dumpMask, modeActivationConditions_CopyArray, modeActivationConditions(0), "aux");
 
+            printAuxName(dumpMask, auxChannelNames_CopyArray, auxChannelNames(0), "auxname");
+
             printAdjustmentRange(dumpMask, adjustmentRanges_CopyArray, adjustmentRanges(0), "adjfunc");
 
 #ifdef USE_VTX_TABLE
@@ -6717,6 +6774,7 @@ static void cliSrxl2Esc(const char *cmdName, char *cmdline)
 const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("adjfunc", "configure adjustment functions", "<index> <func> <enable channel> <start> <end> <value channel> <dec start> <dec end> <inc start> <inc end> <step size> <value min> <value max>", cliAdjustmentRange),
     CLI_COMMAND_DEF("aux", "configure modes", "<index> <mode> <aux> <start> <end> <logic>", cliAux),
+    CLI_COMMAND_DEF("auxname", "name the AUX channels", "[<channel> [<name>|-]]", cliAuxName),
 #ifdef USE_CLI_BATCH
     CLI_COMMAND_DEF("batch", "start or end a batch of commands", "start | end", cliBatch),
 #endif

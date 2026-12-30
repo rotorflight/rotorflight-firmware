@@ -139,6 +139,7 @@ cli_unittest_SRC := \
 		$(USER_DIR)/common/typeconversion.c \
 		$(USER_DIR)/config/feature.c \
 		$(USER_DIR)/pg/adjustments.c \
+		$(USER_DIR)/pg/aux_name.c \
 		$(USER_DIR)/pg/beeper.c \
 		$(USER_DIR)/pg/feature.c \
 		$(USER_DIR)/pg/gyro.c \
@@ -378,6 +379,23 @@ scheduler_unittest_SRC := \
 scheduler_unittest_DEFINES := \
 		USE_OSD=
 
+sensor_acceleration_unittest_SRC := \
+		$(USER_DIR)/sensors/acceleration.c \
+		$(USER_DIR)/sensors/acceleration_init.c \
+		$(USER_DIR)/sensors/boardalignment.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c \
+		$(USER_DIR)/common/sensor_alignment.c \
+		$(USER_DIR)/drivers/accgyro/accgyro_fake.c \
+		$(USER_DIR)/pg/accel.c \
+		$(USER_DIR)/pg/boardalignment.c \
+		$(USER_DIR)/pg/gyrodev.c \
+		$(USER_DIR)/pg/pg.c
+
+sensor_acceleration_unittest_DEFINES := USE_FAKE_ACC=
+
 sensor_gyro_unittest_SRC := \
 		$(USER_DIR)/sensors/gyro.c \
 		$(USER_DIR)/sensors/gyro_init.c \
@@ -513,6 +531,12 @@ tune_advisor_unittest_SRC := \
 tune_advisor_unittest_DEFINES := \
 		USE_TUNE_ADVISOR=
 
+sbus2_sensors_unittest_SRC := \
+		$(USER_DIR)/telemetry/sbus2_sensors.c
+
+sbus2_sensors_unittest_DEFINES := \
+		USE_TELEMETRY_SBUS2=
+
 telemetry_status_unittest_SRC := \
 		$(USER_DIR)/telemetry/status.c \
 		$(USER_DIR)/pg/governor.c \
@@ -602,6 +626,17 @@ flashfs_unittest_SRC := \
 
 flashfs_unittest_DEFINES := \
 		USE_FLASHFS_LOOP
+
+esc_sensor_unittest_SRC := \
+		$(USER_DIR)/sensors/esc_sensor.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/common/streambuf.c
+
+esc_sensor_unittest_DEFINES := \
+		USE_ESC_SENSOR= \
+		'__packed=__attribute__((packed))'
 
 fbus_sensor_unittest_SRC := \
         $(USER_DIR)/drivers/fbus_sensor.c

@@ -764,12 +764,16 @@ void INIT_CODE pidInit(const pidProfile_t *pidProfile)
     pidChangeProfile(pidProfile);
 }
 
-void INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
+// Returns false, with nothing copied, for an index out of range or a copy onto itself
+bool INIT_CODE pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex)
 {
     if (dstPidProfileIndex < PID_PROFILE_COUNT && srcPidProfileIndex < PID_PROFILE_COUNT &&
         dstPidProfileIndex != srcPidProfileIndex) {
         memcpy(pidProfilesMutable(dstPidProfileIndex), pidProfilesMutable(srcPidProfileIndex), sizeof(pidProfile_t));
+        return true;
     }
+
+    return false;
 }
 
 

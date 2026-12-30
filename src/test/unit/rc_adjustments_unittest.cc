@@ -210,3 +210,17 @@ TEST_F(StepAdjustmentTest, NoRepeatAtLimit)
     EXPECT_EQ(1, beeps);
     EXPECT_EQ(1, dirty);
 }
+
+// 255 is what the Configurator saved for a value channel left on AUTO.
+TEST_F(StepAdjustmentTest, UnassignedValueChannelIsIgnored)
+{
+    adjustmentRange_t *range = adjustmentRangesMutable(0);
+    range->adjChannel = 255;
+    range->adjStep = 0;
+    range->adjRange1.startStep = CHANNEL_VALUE_TO_STEP(1000);
+    range->adjRange1.endStep = CHANNEL_VALUE_TO_STEP(2000);
+
+    settle();
+    EXPECT_EQ(110, pitchP[0]);
+    EXPECT_EQ(0, dirty);
+}

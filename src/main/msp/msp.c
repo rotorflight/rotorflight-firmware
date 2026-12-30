@@ -135,6 +135,7 @@
 #include "pg/sbus_output.h"
 #include "pg/fbus_master.h"
 #include "pg/bus_servo.h"
+#include "pg/aux_name.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
 #endif
@@ -362,6 +363,11 @@ static void mspRebootFn(serialPort_t *serialPort)
 {
     UNUSED(serialPort);
 
+    // Last check before the reset, whichever path the request came on
+    if (ARMING_FLAG(ARMED)) {
+        return;
+    }
+
     switch (rebootMode) {
     case MSP_REBOOT_FIRMWARE:
         systemReset(RESET_NONE);
@@ -403,10 +409,6 @@ static void mspRebootFn(serialPort_t *serialPort)
 void mspReboot(dispatchEntry_t* self)
 {
     UNUSED(self);
-
-    if (ARMING_FLAG(ARMED)) {
-        return;
-    }
 
     mspRebootFn(NULL);
 }
@@ -743,7 +745,7 @@ static bool mspCommonProcessOutCommand(int16_t cmdMSP, sbuf_t *dst, mspPostProce
         uint32_t configurationProblems = 0;
 
 #if defined(USE_ACC)
-        if (!accHasBeenCalibrated()) {
+        if (sensors(SENSOR_ACC) && !accHasBeenCalibrated()) {
             configurationProblems |= BIT(PROBLEM_ACC_NEEDS_CALIBRATION);
         }
 #endif
@@ -1540,6 +1542,14 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, srxl2escConfig()->motor2_channel); // 0 = off, 2..32
         break;
 #endif
+
+    case MSP2_GET_AUX_CHANNEL_NAMES:
+        sbufWriteU8(dst, MAX_AUX_CHANNEL_COUNT);
+        sbufWriteU8(dst, AUX_CHANNEL_NAME_LENGTH);
+        for (int i = 0; i < MAX_AUX_CHANNEL_COUNT; i++) {
+            sbufWriteData(dst, auxChannelNames(i)->name, AUX_CHANNEL_NAME_LENGTH);
+        }
+        break;
 
 #ifdef USE_CRSF_SENSORS
     case MSP2_GET_CRSF_SENSORS_STATUS: {
@@ -2592,29 +2602,43 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         // Counts saturate at 65535 (about 11 min of 100 Hz samples); bigRebounds (no advice reads
         // it; the Ethos suite clears it after each flight) and scaled values saturate at their
         // byte's range.
+        // Axis 3 asks for the profiles and settings the statistics were measured on, which an
+        // axis reply has no room for: after a profile switch they are not the active ones.
         if (sbufBytesRemaining(src) != 1) {
             return MSP_RESULT_ERROR;
         }
         const uint8_t axis = sbufReadU8(src);
-        if (axis >= XYZ_AXIS_COUNT) {
+        if (axis > XYZ_AXIS_COUNT) {
             return MSP_RESULT_ERROR;
+        }
+
+        tuneAdvisorTune_t tune;
+        if (!tuneAdvisorGetTune(&tune)) {
+            tuneAdvisorReadTune(&tune);
+        }
+
+        sbufWriteU8(dst, 3); // payload version
+        // bits 0-1 axis, bit 2 collecting now, bits 3-5 rates type
+        sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0) | ((tune.ratesType & 0x07) << 3));
+        sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
+
+        if (axis == XYZ_AXIS_COUNT) {
+            sbufWriteU8(dst, tune.pidProfile + 1);
+            sbufWriteU8(dst, tune.rateProfile + 1);
+            sbufWriteU8(dst, tune.cyclicPolar);
+            sbufWriteU8(dst, tune.cyclicRing);
+            sbufWriteU8(dst, tune.relaxType);
+            break;
         }
 
         tuneAdvisorAxis_t ta;
         tuneAdvisorGetAxis(axis, &ta);
 
-        sbufWriteU8(dst, 3); // payload version
-        // bits 0-1 axis, bit 2 collecting now, bits 3-5 rates type
-        sbufWriteU8(dst, axis | (tuneAdvisorIsCollecting() ? 0x04 : 0) |
-                         ((currentControlRateProfile->rates_type & 0x07) << 3));
-        sbufWriteU16(dst, mspSatU16(tuneAdvisorGetValidSamples() / TA_SAMPLE_HZ));
-
         // The tune these numbers belong to, so a client can suggest new values
-        sbufWriteU32(dst, mspPackGains(currentPidProfile->pid[axis].P, currentPidProfile->pid[axis].F,
-                                       currentPidProfile->pid[axis].B));
-        sbufWriteU8(dst, currentPidProfile->iterm_relax_cutoff[axis]);
-        sbufWriteU8(dst, currentControlRateProfile->rcRates[axis]);
-        sbufWriteU8(dst, currentControlRateProfile->sRates[axis]);
+        sbufWriteU32(dst, mspPackGains(tune.P[axis], tune.F[axis], tune.B[axis]));
+        sbufWriteU8(dst, tune.relaxCutoff[axis]);
+        sbufWriteU8(dst, tune.rcRate[axis]);
+        sbufWriteU8(dst, tune.sRate[axis]);
 
         sbufWriteU16(dst, mspSatU16(ta.ffCount));
         sbufWriteU8(dst, mspScaledU8(ta.ffGain, 64));               // x64, 0..3.98
@@ -2747,6 +2771,10 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         }
         break;        
     case MSP_REBOOT:
+        if (ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+
         if (sbufBytesRemaining(src)) {
             rebootMode = sbufReadU8(src);
 
@@ -3013,22 +3041,32 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
         break;
 
     case MSP_COPY_PROFILE:
+        if (dataSize < 3) {
+            return MSP_RESULT_ERROR;
+        }
         value = sbufReadU8(src);        // 0 = pid profile, 1 = control rate profile
         uint8_t dstProfileIndex = sbufReadU8(src);
         uint8_t srcProfileIndex = sbufReadU8(src);
         if (value == 0) {
-            pidCopyProfile(dstProfileIndex, srcProfileIndex);
+            if (!pidCopyProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentPidProfileIndex()) {
                 changePidProfile(dstProfileIndex);
             }
         }
         else if (value == 1) {
-            copyControlRateProfile(dstProfileIndex, srcProfileIndex);
+            if (!copyControlRateProfile(dstProfileIndex, srcProfileIndex)) {
+                return MSP_RESULT_ERROR;
+            }
             tuneAdvisorTuneChanged();
             if (!ARMING_FLAG(ARMED) && dstProfileIndex == getCurrentControlRateProfileIndex()) {
               changeControlRateProfile(dstProfileIndex);
             }
+        }
+        else {
+            return MSP_RESULT_ERROR;
         }
         break;
 
@@ -4604,6 +4642,17 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     }
 #endif
 
+    case MSP2_SET_AUX_CHANNEL_NAME: {
+        if (dataSize < 1 || dataSize > 1 + AUX_CHANNEL_NAME_LENGTH) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t channel = sbufReadU8(src);
+        if (!setAuxChannelName(channel, (const char *)sbufPtr(src), dataSize - 1)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
+
     case MSP_SET_BATTERY_PROFILE:
         {
             uint8_t index = sbufReadU8(src);
@@ -4785,8 +4834,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
     } else if (cmdMSP == MSP_SET_PASSTHROUGH) {
-        mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
-        ret = MSP_RESULT_ACK;
+        // Passthrough disables the motors or blocks the main loop
+        if (ARMING_FLAG(ARMED)) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
+            ret = MSP_RESULT_ACK;
+        }
 #ifdef USE_FLASHFS
     } else if (cmdMSP == MSP_DATAFLASH_READ) {
         mspFcDataFlashReadCommand(dst, src);

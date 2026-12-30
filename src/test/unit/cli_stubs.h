@@ -87,8 +87,10 @@ const box_t *findBoxByBoxId(boxId_e) { return NULL; }
 const box_t *findBoxByPermanentId(uint8_t) { return NULL; }
 
 void generateLedConfig(ledConfig_t *, char *, size_t) {}
-bool parseColor(int, const char *) { return false; }
-bool parseLedStripConfig(int, const char *) { return false; }
+static bool parserArgWasNull;
+static bool parserIndexWasNegative;
+bool parseColor(int index, const char *config) { parserArgWasNull |= !config; parserIndexWasNegative |= index < 0; return false; }
+bool parseLedStripConfig(int index, const char *config) { parserArgWasNull |= !config; parserIndexWasNegative |= index < 0; return false; }
 bool setModeColor(ledModeIndex_e, int, int) { return false; }
 
 armingDisableFlags_e getArmingDisableFlags(void) { return (armingDisableFlags_e)0; }
@@ -138,7 +140,7 @@ int16_t mixerGetOverride(uint8_t) { return 0; }
 int16_t mixerSetOverride(uint8_t, int16_t) { return 0; }
 void mixerUpdateMapping(void) {}
 
-void gpsEnablePassthrough(struct serialPort_s *) {}
+bool gpsEnablePassthrough(struct serialPort_s *) { return false; }
 baudRate_e lookupBaudRateIndex(uint32_t) { return BAUD_AUTO; }
 serialPortConfig_t *serialFindPortConfigurationMutable(serialPortIdentifier_e) { return NULL; }
 bool serialIsPortAvailable(serialPortIdentifier_e) { return false; }

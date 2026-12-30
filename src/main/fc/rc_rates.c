@@ -455,12 +455,16 @@ INIT_CODE void changeControlRateProfile(uint8_t controlRateProfileIndex)
     tuneAdvisorTuneChanged();
 }
 
-INIT_CODE void copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex)
+// Returns false, with nothing copied, for an index out of range or a copy onto itself
+INIT_CODE bool copyControlRateProfile(uint8_t dstControlRateProfileIndex, uint8_t srcControlRateProfileIndex)
 {
     if (dstControlRateProfileIndex < CONTROL_RATE_PROFILE_COUNT &&
         srcControlRateProfileIndex < CONTROL_RATE_PROFILE_COUNT &&
         dstControlRateProfileIndex != srcControlRateProfileIndex)
     {
         memcpy(controlRateProfilesMutable(dstControlRateProfileIndex), controlRateProfiles(srcControlRateProfileIndex), sizeof(controlRateConfig_t));
+        return true;
     }
+
+    return false;
 }

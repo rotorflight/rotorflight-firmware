@@ -1396,7 +1396,9 @@ void INIT_CODE initCrsfTelemetry(void)
 
     if (crsfTelemetryState)
     {
-        const float rate = telemetryConfig()->crsf_telemetry_link_rate;
+        // A rate of 0 would stop all telemetry, and MSP over CRSF with it
+        const uint16_t linkRate = telemetryConfig()->crsf_telemetry_link_rate;
+        const float rate = linkRate ? linkRate : 250;
         const float ratio = telemetryConfig()->crsf_telemetry_link_ratio;
 
         crsfTelemetryRateQuanta = rate / (ratio * 1000000);

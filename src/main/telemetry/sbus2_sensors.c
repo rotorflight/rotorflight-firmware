@@ -15,6 +15,8 @@
  * along with RotorFlight.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "common/maths.h"
+
 #include "telemetry/sbus2.h"
 #include "telemetry/sbus2_sensors.h"
 
@@ -496,8 +498,8 @@ void send_scorpion_kontronik(
   uint16_t capacity, 
   uint32_t rpm,
   uint16_t current,
-  uint16_t temp,
-  uint16_t becTemp,
+  int16_t temp,
+  int16_t becTemp,
   uint16_t becCurrent,
   uint16_t pwm) 
 {
@@ -528,14 +530,14 @@ void send_scorpion_kontronik(
    bytes[1] = value;
    SBUS2_transmit_telemetry_data( port + 3 , bytes);
 
-   // 41 => 41 Celsius
-   value = temp; 
+   // 41 => 41 Celsius, no known format for negative values
+   value = MAX(temp, 0);
    bytes[0] = value >> 8;
    bytes[1] = value;
    SBUS2_transmit_telemetry_data( port + 4 , bytes);
 
    // 21 => Bec Celsius
-   value = becTemp; 
+   value = MAX(becTemp, 0);
    bytes[0] = value >> 8;
    bytes[1] = value;
    SBUS2_transmit_telemetry_data( port + 5 , bytes);
@@ -559,8 +561,8 @@ void send_scorpion(
   uint16_t capacity, 
   uint32_t rpm,
   uint16_t current,
-  uint16_t temp,
-  uint16_t becTemp,
+  int16_t temp,
+  int16_t becTemp,
   uint16_t becCurrent,
   uint16_t pwm) 
 {
@@ -582,8 +584,8 @@ void send_kontronik(
   uint16_t capacity, 
   uint32_t rpm,
   uint16_t current,
-  uint16_t temp,
-  uint16_t becTemp,
+  int16_t temp,
+  int16_t becTemp,
   uint16_t becCurrent,
   uint16_t pwm) 
 {
