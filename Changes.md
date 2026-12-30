@@ -35,7 +35,7 @@ the APIs or flight performance.
 - Servos are no longer set to midpoint at startup (#466)
 - Forwarding of S.Port master sensors fixed (#481)
 - FBUS/S.Port current sensor accumulates consumed capacity (#513)
-- Bus servo speed limit uses the real frame time; SBUS and F.Bus keep separate state (#515)
+- Bus servo speed limit uses the real time step (#515)
 - `MSP_COPY_PROFILE` reloads the correct rate profile (#520)
 - F.Bus/F.Port 2 receiver: a frame ends after a gap of 120 µs or three byte times, whichever is longer (260 µs at 115200, where one byte already takes 87 µs), and a downlink frame sent on its own after a pause is accepted. Both only accept more; meant for third-party receivers (#311, not yet confirmed on hardware)
 - `MSP_SET_PASSTHROUGH` is answered with an error while armed; it disabled the motors (ESC modes) or blocked the main loop (serial modes)
@@ -56,15 +56,19 @@ the APIs or flight performance.
 
 ## Flight Performance
 
+**Back up before updating: all settings are reset to defaults**, as with every
+update that changes stored settings. Save a `diff all` or a Configurator backup
+first, and check the servos after restoring it.
+
 **Check bus servo setups after updating.** Servo N is now PWM output N
-and bus channel N; before, bus channels 1-18 were servos 9-26. Servo
-settings are reset to defaults (`PG_SERVO_PARAMS` v2), and so are the SBUS
-and F.Bus output settings (`PG_DRIVER_SBUS_OUT_CONFIG` v3,
-`PG_DRIVER_FBUS_MASTER_CONFIG` v7). Bus channels that were set to pass an RC
-channel through (`bus_servo_source_type = RX`) need a mixer rule with that RC
-channel as input. Mixer rules and servo pins are kept. A servo only on a bus
-is limited to 880-2159us; a servo with a pin keeps the PWM range, also when a
-bus sends it too.
+and bus channel N; before, bus channels 1-18 were servos 9-26, so `servo 9`
+to `servo 26` lines of an older backup have to become `servo 1` to `servo 18`.
+Bus channels that were set to pass an RC channel through
+(`bus_servo_source_type = RX`) need a mixer rule with that RC channel as
+input. A servo only on a bus is limited to 880-2159us; a servo with a pin
+keeps the PWM range, also when a bus sends it too. The two digital channels
+(CH17-18) are on above 1500us, so they are off while servos 17 and 18 are
+not used.
 
 Horizon mode uses a per-axis cubic leveling curve, ramps in over 500ms
 on activation, and has its own `horizon_angle_limit` (#479).
@@ -84,6 +88,8 @@ throttle curve and headspeed before the first flight (#567).
 
 ## MSP Changes
 
+- API version 12.10 (#484)
+
 ### MSP_STATUS / MSP_SERVO / MSP_SERVO_CONFIGURATIONS / MSP_SET_SERVO_CONFIGURATION
 
 - plain servo indices: servo N is PWM output N and bus channel N. The servo count in `MSP_STATUS` and
@@ -99,8 +105,6 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP_BUS_SERVO_CONFIG / MSP_SET_BUS_SERVO_CONFIG / MSP_GET_BUS_SERVO_CONFIG
 
 - removed (152, 153, 157): there is no bus source type any more, see Flight Performance
-
-- API version 12.10 (#484)
 
 ### MSP2_GET_SRXL2_ESC_CONFIG / MSP2_SET_SRXL2_ESC_CONFIG
 
@@ -205,7 +209,7 @@ differs from the last read. No XACT traffic is sent while armed.
 - `airborne_mode = CONSERVATIVE`, `airborne_gyro_threshold = 10`, `airborne_acc_threshold = 15` (#480)
 - `horizon_angle_limit = 55` (#479)
 - `error_decay_gain_cyclic = 0` (#457)
-- Bus servo scale (`rneg`/`rpos`) changed from 1000 to 500, matching PWM servos; saved configs are unchanged (#515)
+- Bus servo scale (`rneg`/`rpos`) changed from 1000 to 500, matching PWM servos (#515)
 
 # 4.6.0
 
