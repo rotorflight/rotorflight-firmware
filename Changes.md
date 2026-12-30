@@ -178,6 +178,7 @@ differs from the last read. No XACT traffic is sent while armed.
 ## Defaults
 
 - `airborne_mode = STICK_RESPONSE`, `airborne_gyro_threshold = 10`, `airborne_acc_threshold = 15` (#480)
+- The new `airborne_mode` default changes the version of the RC control settings, so the first start after an update resets **all** settings to their defaults, not only these. Save a CLI `diff all` before updating and apply it afterwards
 - `horizon_angle_limit = 55` (#479)
 - `error_decay_gain_cyclic = 0` (#457)
 - Bus servo scale (`rneg`/`rpos`) changed from 1000 to 500, matching PWM servos; saved configs are unchanged (#515)
