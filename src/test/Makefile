@@ -139,6 +139,7 @@ cli_unittest_SRC := \
 		$(USER_DIR)/common/typeconversion.c \
 		$(USER_DIR)/config/feature.c \
 		$(USER_DIR)/pg/adjustments.c \
+		$(USER_DIR)/pg/aux_name.c \
 		$(USER_DIR)/pg/beeper.c \
 		$(USER_DIR)/pg/feature.c \
 		$(USER_DIR)/pg/gyro.c \
