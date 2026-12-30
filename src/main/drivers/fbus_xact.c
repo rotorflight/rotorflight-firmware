@@ -20,6 +20,7 @@
 
 #include "platform.h"
 
+#include "common/maths.h"
 #include "common/time.h"
 #include "common/utils.h"
 
@@ -73,9 +74,21 @@ static xactServoParams_t xactSaveParams;       // the values saved, to compare t
 static uint16_t xactSaveAppId = 0;             // the App ID the servo has after the save
 static uint16_t xactSaveOldAppId = 0;          // the App ID it had before
 static uint8_t xactSaveOldPhyID = 0;           // the Physical ID it had before
-static bool xactSaveRenames = false;           // the save changes the Physical ID
-static bool xactSaveAppIdSent = false;         // the App ID write has gone out
-static bool xactSaveRenameSent = false;        // the Physical ID write has gone out
+
+// How far the address writes of the save have changed the servo's address. The App ID write goes
+// first, and the Physical ID write is sent to the new App ID, so there is no other combination.
+typedef enum {
+    XACT_ADDRESS_OLD = 0,       // neither taken
+    XACT_ADDRESS_NEW_APP_ID,    // the App ID write taken
+    XACT_ADDRESS_NEW_BOTH,      // the Physical ID write taken too
+} xactAddress_e;
+
+static xactAddress_e xactAddressConfirmed = XACT_ADDRESS_OLD;   // answered by the servo
+static xactAddress_e xactAddressSent = XACT_ADDRESS_OLD;        // sent, maybe not received
+// A save was stopped and the servo not found since: it is looked for at the addresses from
+// confirmed to sent
+static bool xactSaveAborted = false;
+static xactAddress_e xactAddressTried = XACT_ADDRESS_OLD;
 
 // XACT servo tracking (separate from general sensor discovery)
 static xactServo_t xactServos[XACT_MAX_SERVOS];
@@ -209,12 +222,51 @@ static int xactFirstDifferentField(const xactServoParams_t *saved, const xactSer
     return -1;
 }
 
+// Track the servo of a stopped save at the address it has if its address writes got this far
+static void xactSetAddress(xactAddress_e address)
+{
+    xactServo_t *servo = &xactServos[xactSaveServoIndex];
+    xactAddressTried = address;
+    servo->appId = (address >= XACT_ADDRESS_NEW_APP_ID) ? xactSaveAppId : xactSaveOldAppId;
+    servo->phyID = (address == XACT_ADDRESS_NEW_BOTH) ? xactSaveParams.physicalId : xactSaveOldPhyID;
+}
+
+// After a stopped save, an address write that was sent but not answered may or may not have
+// reached the servo. If nothing answered the read, go on with the next address it can have.
+// Returns true if the servo is to be read again there.
+static bool xactTryNextAddress(uint8_t servoIndex)
+{
+    if (!xactSaveAborted || servoIndex != xactSaveServoIndex) {
+        return false;
+    }
+
+    if (xactServos[servoIndex].answeredFields) {
+        // Found: this is its address
+        xactSaveAborted = false;
+        return false;
+    }
+
+    if (xactAddressTried < xactAddressSent) {
+        // Left as not read yet, so xactAdvanceReadField() reads it again
+        xactSetAddress(xactAddressTried + 1);
+        return true;
+    }
+
+    // No answer anywhere: keep the last address it confirmed. A later read tries them all again.
+    xactSetAddress(xactAddressConfirmed);
+    return false;
+}
+
 // A read is only complete when every field it covered answered. A field that timed out keeps
 // its old cached value (0 after discovery), which must not be shown or compared against as if it
 // were the servo's setting. Firmware Version is the exception: older servos don't answer it, and
 // then the extended fields are simply not read.
 static void xactFinishRead(uint8_t servoIndex)
 {
+    if (xactTryNextAddress(servoIndex)) {
+        return;
+    }
+
     uint16_t required = 0;
     for (uint8_t i = 0; i < xactReadTotalParamCount(servoIndex); i++) {
         if (xactReadFieldIdAt(i) != XACT_FIELD_FIRMWARE_VERSION) {
@@ -286,6 +338,7 @@ void fbusXactInit(void)
     xactReadState = XACT_READ_STATE_IDLE;
     xactWriteState = XACT_WRITE_SEND;
     xactSaveState = XACT_SAVE_IDLE;
+    xactSaveAborted = false;
 }
 
 // Clear all discovered XACT servos
@@ -295,6 +348,7 @@ void fbusXactClearDiscoveredServos(void)
     memset(xactServoParams, 0, sizeof(xactServoParams));
     xactServoCount = 0;
     xactReadState = XACT_READ_STATE_IDLE;
+    xactSaveAborted = false;
     // A save being written is not cut short: MSP_SET_XACT_SCAN waits for fbusXactIsSaving().
     // Any other save state refers to the servos just cleared.
     if (xactSaveState != XACT_SAVE_WRITING) {
@@ -314,9 +368,10 @@ void fbusXactTrackServo(uint8_t phyID, uint16_t appId, timeUs_t currentTimeUs)
             // A different App ID showing up for a Physical ID we already track means two
             // servos are answering the same bus address -- flag it rather than silently
             // overwriting one servo's identity with the other's.
-            // While this servo's save is written it may answer with its old or its new App ID;
-            // any other App ID is a second servo, also during a save.
-            const bool beingSaved = xactSaveState == XACT_SAVE_WRITING && xactSaveServoIndex == i;
+            // While this servo's save is written, or it is looked for after a stopped one, it may
+            // answer with its old or its new App ID; any other App ID is a second servo.
+            const bool beingSaved = (xactSaveState == XACT_SAVE_WRITING || xactSaveAborted) &&
+                xactSaveServoIndex == i;
             const bool expected = beingSaved && (appId == xactSaveOldAppId || appId == xactSaveAppId);
             if (xactServos[i].appId != appId && !expected) {
                 xactServos[i].appIdConflict = true;
@@ -424,8 +479,8 @@ static bool xactSaveAppIdTaken(void)
     return false;
 }
 
-// Drops the rest of the save. The servo is read again, at the address the writes sent so far
-// have given it, so the cached values are what it has.
+// Drops the rest of the save. The servo is read again, so the cached values are what it has: at
+// the last address it confirmed, then at those that unanswered writes may have given it.
 static void xactAbortSave(void)
 {
     xactQueueHead = 0;
@@ -435,16 +490,24 @@ static void xactAbortSave(void)
     xactSaveState = XACT_SAVE_FAILED;
     xactSaveFailedField = XACT_FIELD_APP_ID_BASE;
     if (xactSaveServoIndex < xactServoCount) {
-        xactServo_t *servo = &xactServos[xactSaveServoIndex];
-        if (xactSaveRenames && !xactSaveRenameSent) {
-            servo->phyID = xactSaveOldPhyID;
-        }
-        if (xactSaveAppIdSent) {
-            // It took the App ID the other servo has: they share it now, which the duplicate
-            // App ID check reports and every later save refuses
-            servo->appId = xactSaveAppId;
-        }
+        // If it took the App ID the other servo has, they share it now, which the duplicate
+        // App ID check reports and every later save refuses
+        xactSaveAborted = true;
+        xactSetAddress(xactAddressConfirmed);
         xactStartRead(xactSaveServoIndex);
+    }
+}
+
+// The address the servo has once it took this write
+static xactAddress_e xactAddressAfter(const xactServoParam_t *item)
+{
+    switch (item->fieldId) {
+        case XACT_FIELD_APP_ID_BASE:
+            return XACT_ADDRESS_NEW_APP_ID;
+        case XACT_FIELD_PHYSICAL_ID:
+            return XACT_ADDRESS_NEW_BOTH;
+        default:
+            return XACT_ADDRESS_OLD;
     }
 }
 
@@ -484,6 +547,9 @@ static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
             xactWriteState = XACT_WRITE_SEND;
         } else if (xactWriteAcked || timedOut) {
             // Done with this write, answered or not; the read-back has the last word
+            if (xactWriteAcked) {
+                xactAddressConfirmed = MAX(xactAddressConfirmed, xactAddressAfter(item));
+            }
             xactQueueHead = (xactQueueHead + 1) % XACT_QUEUE_SIZE;
             xactQueueCount--;
             xactWriteState = XACT_WRITE_SEND;
@@ -509,11 +575,7 @@ static bool xactProcessWrites(fbusMasterDownlink_t *downlink)
     }
 
     // XACT_WRITE_SEND
-    if (item->fieldId == XACT_FIELD_APP_ID_BASE) {
-        xactSaveAppIdSent = true;
-    } else if (item->fieldId == XACT_FIELD_PHYSICAL_ID) {
-        xactSaveRenameSent = true;
-    }
+    xactAddressSent = MAX(xactAddressSent, xactAddressAfter(item));
     xactFillDownlink(downlink, item->phyID, XACT_FRAME_TYPE_WRITE, item->appId, item->fieldId, item->data);
     xactWriteAcked = false;
     xactWriteAttempts++;
@@ -1001,9 +1063,9 @@ bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newPa
     xactSaveAppId = newAppId;
     xactSaveOldAppId = oldAppId;
     xactSaveOldPhyID = oldPhyID;
-    xactSaveRenames = renaming;
-    xactSaveAppIdSent = false;
-    xactSaveRenameSent = false;
+    xactAddressConfirmed = XACT_ADDRESS_OLD;
+    xactAddressSent = XACT_ADDRESS_OLD;
+    xactSaveAborted = false;
 
     if (!hasChanges) {
         // Nothing to change is not an error: the servo already has these values

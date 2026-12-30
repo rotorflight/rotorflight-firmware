@@ -46,6 +46,7 @@ struct SimServo {
     uint16_t values[256] = {};
     bool present = true;        // answers at all
     bool ackWrites = true;      // answers the poll after a write
+    int loseWritesOf = -1;      // writes of this field do not reach it
     int ignoreField = -1;       // a field whose writes it does not take
     bool silentAfterFlash = false;
     int pendingField = -1;
@@ -68,6 +69,9 @@ struct SimServo {
             }
             break;
         case XACT_FRAME_TYPE_WRITE:
+            if (field == loseWritesOf) {
+                break;
+            }
             if (frame.appId == appId()) {
                 writes[field]++;
                 if (field != ignoreField) {
@@ -594,6 +598,128 @@ TEST_F(FbusXactTest, ServoFoundAfterTheAppIdWriteIsReadAtTheNewAppId)
     EXPECT_TRUE(fbusXactIsServoParamsReady(5));
     EXPECT_EQ(1, paramsOf(5).appIdOffset);
     EXPECT_TRUE(fbusXactHasDuplicateAppId(5));
+}
+
+// A save to a new App ID and Physical ID that is stopped by a second servo with the new App ID
+// while the address writes go out unanswered
+class FbusXactStoppedSaveTest : public FbusXactTest {
+protected:
+    void saveAndStopAfter(uint8_t field, SimServo &first, const SimServo &second)
+    {
+        xactServoParams_t params = paramsOf(5);
+        params.appIdOffset = 1;
+        params.physicalId = 7;
+        ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+
+        sent.clear();
+        while (framesWith(XACT_FRAME_TYPE_WRITE, field) == 0 && sent.size() < 500) {
+            step();
+        }
+        ASSERT_EQ(1, framesWith(XACT_FRAME_TYPE_WRITE, field));
+        first.ackWrites = true;
+        fbusXactTrackServo(6, second.appId(), testTimeUs);
+        run(5000);
+        EXPECT_FALSE(fbusXactIsSaving());
+        EXPECT_FALSE(fbusXactIsBusy());
+    }
+};
+
+TEST_F(FbusXactStoppedSaveTest, LostAppIdWriteKeepsTheOldAddress)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    first.loseWritesOf = XACT_FIELD_APP_ID_BASE;
+    saveAndStopAfter(XACT_FIELD_APP_ID_BASE, first, second);
+
+    ASSERT_EQ(FBUS_SERVO_DATA_BASE + 0, first.appId());
+    EXPECT_EQ(XACT_SAVE_FAILED, fbusXactGetSaveState(5, NULL));
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(0, paramsOf(5).appIdOffset);
+    EXPECT_FALSE(fbusXactHasDuplicateAppId(5));
+}
+
+TEST_F(FbusXactStoppedSaveTest, UnansweredAppIdWriteIsFoundAtTheNewAppId)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    // the servo takes the write, its answer is lost
+    first.ackWrites = false;
+    saveAndStopAfter(XACT_FIELD_APP_ID_BASE, first, second);
+
+    ASSERT_EQ(FBUS_SERVO_DATA_BASE + 1, first.appId());
+    EXPECT_EQ(5, first.phy());
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(1, paramsOf(5).appIdOffset);
+    EXPECT_TRUE(fbusXactHasDuplicateAppId(5));
+
+    // its telemetry with the new App ID is no second servo
+    fbusXactTrackServo(5, first.appId(), testTimeUs);
+    EXPECT_FALSE(fbusXactHasServoConflict(5));
+}
+
+TEST_F(FbusXactStoppedSaveTest, UnansweredRenameIsFoundAtTheNewPhysicalId)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    first.ackWrites = false;
+    saveAndStopAfter(XACT_FIELD_PHYSICAL_ID, first, second);
+
+    ASSERT_EQ(7, first.phy());
+    EXPECT_EQ(XACT_SAVE_FAILED, fbusXactGetSaveState(7, NULL));
+    EXPECT_TRUE(fbusXactIsServoParamsReady(7));
+    EXPECT_EQ(7, paramsOf(7).physicalId);
+    EXPECT_EQ(1, paramsOf(7).appIdOffset);
+}
+
+TEST_F(FbusXactStoppedSaveTest, LostRenameIsFoundAtTheOldPhysicalId)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    first.loseWritesOf = XACT_FIELD_PHYSICAL_ID;
+    saveAndStopAfter(XACT_FIELD_PHYSICAL_ID, first, second);
+
+    ASSERT_EQ(5, first.phy());
+    EXPECT_EQ(XACT_SAVE_FAILED, fbusXactGetSaveState(5, NULL));
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(1, paramsOf(5).appIdOffset);
+}
+
+TEST_F(FbusXactStoppedSaveTest, SilentServoIsFoundByALaterRead)
+{
+    SimServo &first = addServo(5, 0);
+    SimServo &second = addServo(6, 1);
+    discover(5);
+
+    // takes the App ID, then does not answer at either address
+    first.ackWrites = false;
+    xactServoParams_t params = paramsOf(5);
+    params.appIdOffset = 1;
+    ASSERT_TRUE(fbusXactCompareAndWriteParams(5, &params));
+    sent.clear();
+    while (framesWith(XACT_FRAME_TYPE_WRITE, XACT_FIELD_APP_ID_BASE) == 0 && sent.size() < 500) {
+        step();
+    }
+    first.present = false;
+    fbusXactTrackServo(6, second.appId(), testTimeUs);
+    run(5000);
+    EXPECT_FALSE(fbusXactIsBusy());
+    EXPECT_FALSE(fbusXactIsServoParamsReady(5));
+    // listed at the last address it confirmed
+    EXPECT_FALSE(fbusXactHasDuplicateAppId(5));
+
+    first.present = true;
+    EXPECT_TRUE(fbusXactRequestParamsRead(5));
+    run(5000);
+    EXPECT_TRUE(fbusXactIsServoParamsReady(5));
+    EXPECT_EQ(1, paramsOf(5).appIdOffset);
 }
 
 TEST_F(FbusXactTest, ReadRequestsForAnotherServoDoNotHoldTheReadBack)
