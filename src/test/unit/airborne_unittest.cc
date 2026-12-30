@@ -225,3 +225,50 @@ TEST_F(AirborneTest, RescueTakesOffAndPreventsLanding)
         Run(100);
     }
 }
+
+class StickResponseTest : public AirborneTest {
+protected:
+    void SetUp() override
+    {
+        AirborneTest::SetUp();
+        Init(1);
+        Arm();
+    }
+};
+
+TEST_F(StickResponseTest, StickAloneDoesNotTakeOff)
+{
+    input.rc[FD_ROLL] = 0.5f;
+    input.rc[FD_PITCH] = -0.5f;
+    input.rc[FD_YAW] = 1.0f;
+    input.rc[FD_COLL] = 0.2f;
+    EXPECT_EQ(Run(10000), -1);
+}
+
+TEST_F(StickResponseTest, FollowingTheStickTakesOff)
+{
+    for (int axis = FD_ROLL; axis <= FD_PITCH; axis++) {
+        SCOPED_TRACE(axis);
+        SetUp();
+        input.rc[axis] = 0.2f;
+        gyro.gyroADCf[axis] = 30;
+        const int t = Run(1000);
+        EXPECT_GE(t, 150);
+        EXPECT_LT(t, 250);
+    }
+}
+
+TEST_F(StickResponseTest, TurningOnTheOtherAxisDoesNotTakeOff)
+{
+    input.rc[FD_ROLL] = 0.2f;
+    gyro.gyroADCf[FD_PITCH] = 30;
+    EXPECT_EQ(Run(5000), -1);
+}
+
+TEST_F(StickResponseTest, AccelerationTakesOff)
+{
+    acc.accADC[Z] = 1.3f;
+    const int t = Run(1000);
+    EXPECT_GE(t, 150);
+    EXPECT_LT(t, 300);
+}
