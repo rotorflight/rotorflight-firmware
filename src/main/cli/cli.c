@@ -6871,6 +6871,7 @@ static void cliSrxl2Esc(const char *cmdName, char *cmdline)
         const unsigned int telemInterval = srxl2escGetTelemetryIntervalFrames();
         const unsigned int telemHz = (telemInterval > 0) ? (throttleHz / (uint32_t)telemInterval) : 0;
         cliPrintLinef("SRXL2 ESC driver ready: %s", srxl2escDriverIsReady() ? "YES" : "NO");
+        cliPrintLinef("SRXL2 ESC handshake complete: %s", srxl2escIsHandshakeComplete() ? "YES" : "NO");
         cliPrintLinef("Throttle refresh: %u Hz", (unsigned)throttleHz);
         cliPrintLinef("Telemetry interval: %u frame(s) -> %u Hz", (unsigned)telemInterval, (unsigned)telemHz);
     }
