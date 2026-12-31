@@ -630,6 +630,9 @@ bool srxl2escProcessHandshake(const Srxl2Header* header)
     } else if (isReply) {
         busMasterDeviceId = handshake->sourceDeviceId;
         srxl2escWriteHandshake(handshake->sourceDeviceId);
+        /* The deadline dates from init. An ESC found more than 2^31 us later would
+         * see it as in the future, and get no throttle until micros() wraps. */
+        srxl2escNextThrottleSendUs = micros();
         srxl2escScheduleBroadcastConfirm();
         srxl2escAdvanceHandshakeStage(SRXL2_ESC_HANDSHAKE_STAGE_WAITING_FINAL_ACK);
         state = Running;
