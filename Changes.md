@@ -70,6 +70,12 @@ the throttle input/curve again, plus only the TTA increment. Models tuned
 on 4.6 will see a much lower throttle and headspeed than before: re-check the
 throttle curve and headspeed before the first flight (#567).
 
+**Check cyclic D and B gains.** Roll D and roll B now have 1/10 of the effect
+of the same value on pitch, in PID Mode 3 and Mode 4 alike (#624). Stored gains
+are not converted. To keep the feel of an existing tune:
+- PID Mode 3 (default): divide pitch B by 10. Nothing to do if it is 0, the default
+- PID Mode 4: divide roll D and roll B by 5
+
 ## MSP Changes
 
 - API version 12.10 (#484)

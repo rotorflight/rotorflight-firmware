@@ -221,3 +221,114 @@ TEST_F(PIDFBTest, BScalesWithGain)
     }
     EXPECT_GT(single[0][10], 0);
 }
+
+// D and B act on the heli the same way, so both use the same roll:pitch ratio (#624)
+class PIDCyclicScaleTest : public PIDTestBase, public ::testing::WithParamInterface<int> {
+  public:
+    void SetUp() override
+    {
+        PIDTestBase::SetUp();
+        setProfile(0, 0);
+    }
+    void TearDown() override
+    {
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 0;
+        PIDTestBase::TearDown();
+    }
+    // Same gains and cutoffs on roll and pitch, only D and B in use
+    void setProfile(uint16_t D, uint16_t B)
+    {
+        mockPidProfile->pid_mode = GetParam();
+        mockPidProfile->cyclic_cross_coupling_gain = 0;
+        for (int axis = 0; axis < 2; axis++) {
+            mockPidProfile->pid[axis].P = 0;
+            mockPidProfile->pid[axis].I = 0;
+            mockPidProfile->pid[axis].D = D;
+            mockPidProfile->pid[axis].F = 0;
+            mockPidProfile->pid[axis].B = B;
+            mockPidProfile->pid[axis].O = 0;
+            mockPidProfile->gyro_cutoff[axis] = 50;
+            mockPidProfile->dterm_cutoff[axis] = 15;
+            mockPidProfile->bterm_cutoff[axis] = 15;
+        }
+        pidInit(mockPidProfile);
+    }
+    // Same step on roll and pitch: gyro for the D-term, stick for the B-term
+    void step(void)
+    {
+        for (int axis = 0; axis < 4; axis++) {
+            EXPECT_CALL(mock, getDeflection(axis)).WillRepeatedly(testing::Return(axis < 2 ? 0.5f : 0));
+        }
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 100;
+        pidController(mockPidProfile, gyro.targetLooptime);
+    }
+};
+
+TEST_P(PIDCyclicScaleTest, RollIsTenthOfPitch)
+{
+    setProfile(100, 100);
+    step();
+
+    const pidAxisData_t *data = pidGetAxisData();
+    ASSERT_NE(0, data[1].D);
+    ASSERT_NE(0, data[1].B);
+    EXPECT_NEAR(0.1f, data[0].D / data[1].D, 1e-4f);
+    EXPECT_NEAR(0.1f, data[0].B / data[1].B, 1e-4f);
+}
+
+TEST_P(PIDCyclicScaleTest, AdjustmentMatchesLoader)
+// An in-flight adjustment gives the same gain as loading the profile
+{
+    setProfile(200, 200);
+    step();
+    pidAxisData_t loaded[2] = { pidGetAxisData()[0], pidGetAxisData()[1] };
+
+    setProfile(100, 100);
+    currentPidProfile = mockPidProfile;
+    set_ADJUSTMENT_ROLL_D_GAIN(200);
+    set_ADJUSTMENT_PITCH_D_GAIN(200);
+    set_ADJUSTMENT_ROLL_B_GAIN(200);
+    set_ADJUSTMENT_PITCH_B_GAIN(200);
+    step();
+
+    for (int axis = 0; axis < 2; axis++) {
+        ASSERT_NE(0, loaded[axis].D);
+        ASSERT_NE(0, loaded[axis].B);
+        EXPECT_FLOAT_EQ(loaded[axis].D, pidGetAxisData()[axis].D) << "axis " << axis;
+        EXPECT_FLOAT_EQ(loaded[axis].B, pidGetAxisData()[axis].B) << "axis " << axis;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Modes, PIDCyclicScaleTest, ::testing::Values(3, 4));
+
+TEST_F(PIDTestBase, CyclicScalesSameInMode3And4)
+{
+    pidAxisData_t mode[2][2];
+
+    for (int m = 0; m < 2; m++) {
+        mockPidProfile->pid_mode = 3 + m;
+        for (int axis = 0; axis < 2; axis++) {
+            mockPidProfile->pid[axis].D = 100;
+            mockPidProfile->pid[axis].B = 100;
+        }
+        pidInit(mockPidProfile);
+
+        for (int axis = 0; axis < 4; axis++) {
+            EXPECT_CALL(mock, getDeflection(axis)).WillRepeatedly(testing::Return(axis < 2 ? 0.5f : 0));
+        }
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 100;
+        pidController(mockPidProfile, gyro.targetLooptime);
+        gyro.gyroADCf[0] = gyro.gyroADCf[1] = 0;
+
+        for (int axis = 0; axis < 2; axis++) {
+            mode[m][axis] = pidGetAxisData()[axis];
+        }
+    }
+
+    for (int axis = 0; axis < 2; axis++) {
+        ASSERT_NE(0, mode[0][axis].D);
+        ASSERT_NE(0, mode[0][axis].B);
+        EXPECT_FLOAT_EQ(mode[0][axis].D, mode[1][axis].D) << "axis " << axis;
+        EXPECT_FLOAT_EQ(mode[0][axis].B, mode[1][axis].B) << "axis " << axis;
+    }
+}
