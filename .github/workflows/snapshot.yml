@@ -5,6 +5,9 @@ on:
     tags:
       - 'snapshot/*'
 
+permissions:
+  contents: write
+
 jobs:
 
   build:
@@ -15,8 +18,8 @@ jobs:
     - name: Check out repository
       uses: actions/checkout@v4
 
-    - name: Install ARM tools
-      run: make arm_sdk_install
+    - name: Install CH32 compiler
+      run: make ch32_sdk_install
 
     - name: Set build variables
       run: |
@@ -33,13 +36,18 @@ jobs:
         echo "GIT_PRE=${GIT_PRE}" >> ${GITHUB_ENV}
         cat ${GITHUB_ENV}
 
-    - name: Build HEX files for unified targets
-      run: make unified FC_VER_SUFFIX="${{ env.GIT_PRE }}" FLASH_CONFIG_ERASE=yes
+    - name: Build CH32H417 HEX
+      run: make TARGET=CH32H417 FC_VER_SUFFIX="${{ env.GIT_PRE }}" FLASH_CONFIG_ERASE=yes
+
+    - name: Rename and verify HEX output
+      run: |
+        mv "obj/rotorflight_${{ env.GIT_VER }}_CH32H417.hex" "obj/rotorflight_${{ env.GIT_VER }}-CH32H41x.hex"
+        test -s "obj/rotorflight_${{ env.GIT_VER }}-CH32H41x.hex"
 
     - name: Create Snapshot
       run: |
         .github/scripts/extract-release-notes.py "${{ env.GIT_VER }}" Releases.md > Notes.md
-        gh release create ${{ env.GIT_TAG }} --prerelease --notes-file Notes.md --title "Rotorflight Snapshot ${{ env.GIT_VER }}" obj/*.hex
+        gh release create ${{ env.GIT_TAG }} --prerelease --notes-file Notes.md --title "Rotorflight CH32H41x Snapshot ${{ env.GIT_VER }}" "obj/rotorflight_${{ env.GIT_VER }}-CH32H41x.hex"
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

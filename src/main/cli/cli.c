@@ -384,6 +384,7 @@ static const char *mcuTypeNames[] = {
     "F746",
     "F765",
     "H750",
+    "CH32H41x",
     "H743 (Rev Unknown)",
     "H743 (Rev.Y)",
     "H743 (Rev.X)",
