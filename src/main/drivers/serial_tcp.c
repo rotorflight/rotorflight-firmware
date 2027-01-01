@@ -189,12 +189,22 @@ uint32_t tcpTotalRxBytesWaiting(const serialPort_t *instance)
     return count;
 }
 
+// With txLock held: drop what a previous client left in the TX ring (see onAccept()).
+static void tcpTxDiscardLocked(tcpPort_t *s)
+{
+    if (__atomic_exchange_n(&s->txDiscard, false, __ATOMIC_ACQUIRE)) {
+        s->port.txBufferHead = 0;
+        s->port.txBufferTail = 0;
+    }
+}
+
 uint32_t tcpTotalTxBytesFree(const serialPort_t *instance)
 {
     tcpPort_t *s = (tcpPort_t*)instance;
     uint32_t bytesUsed;
 
     pthread_mutex_lock(&s->txLock);
+    tcpTxDiscardLocked(s);
     if (s->port.txBufferHead >= s->port.txBufferTail) {
         bytesUsed = s->port.txBufferHead - s->port.txBufferTail;
     } else {
@@ -210,18 +220,10 @@ bool isTcpTransmitBufferEmpty(const serialPort_t *instance)
 {
     tcpPort_t *s = (tcpPort_t *)instance;
     pthread_mutex_lock(&s->txLock);
+    tcpTxDiscardLocked(s);
     bool isEmpty = s->port.txBufferTail == s->port.txBufferHead;
     pthread_mutex_unlock(&s->txLock);
     return isEmpty;
-}
-
-// With txLock held: drop what a previous client left in the TX ring (see onAccept()).
-static void tcpTxDiscardLocked(tcpPort_t *s)
-{
-    if (__atomic_exchange_n(&s->txDiscard, false, __ATOMIC_ACQUIRE)) {
-        s->port.txBufferHead = 0;
-        s->port.txBufferTail = 0;
-    }
 }
 
 uint8_t tcpRead(serialPort_t *instance)
@@ -331,14 +333,25 @@ void tcpProcessRxCallbacks(void)
     }
 }
 
+// TCP has no baud rate and both directions: only what the drivers read back is kept
+static void tcpSetBaudRate(serialPort_t *instance, uint32_t baudRate)
+{
+    instance->baudRate = baudRate;
+}
+
+static void tcpSetMode(serialPort_t *instance, portMode_e mode)
+{
+    instance->mode = mode;
+}
+
 static const struct serialPortVTable tcpVTable = {
         .serialWrite = tcpWrite,
         .serialTotalRxWaiting = tcpTotalRxBytesWaiting,
         .serialTotalTxFree = tcpTotalTxBytesFree,
         .serialRead = tcpRead,
-        .serialSetBaudRate = NULL,
+        .serialSetBaudRate = tcpSetBaudRate,
         .isSerialTransmitBufferEmpty = isTcpTransmitBufferEmpty,
-        .setMode = NULL,
+        .setMode = tcpSetMode,
         .setCtrlLineStateCb = NULL,
         .setBaudRateCb = NULL,
         .writeBuf = NULL,
