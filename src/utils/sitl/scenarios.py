@@ -404,11 +404,11 @@ def scenario_tuneadvisor(elf):
         pilot.throttle = 2000
         spool(rotor, 3000, 10)
         select(1)
-        rolls(8)
+        rolls(3 + 8)                        # the switch blends the gains for 3 s: not counted
         flown = advisor(pilot)
         expect("flown on profile 2", flown, {"P": 61, "pid": 2, "rate": 2})
-        if flown["seconds"] < 5 or flown["count"] < 100:
-            raise smoke.Failure("tuneadvisor: 8 s of rolls counted as %s" % flown)
+        if not 5 <= flown["seconds"] <= 8 or flown["count"] < 100:
+            raise smoke.Failure("tuneadvisor: 3 s of rolls in the profile blend and 8 s after it counted as %s" % flown)
 
         select(0)
         time.sleep(1)

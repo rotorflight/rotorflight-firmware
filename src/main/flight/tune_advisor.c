@@ -639,7 +639,8 @@ void tuneAdvisorUpdate(float dT)
         ta.accValid = true;
     }
 
-    ta.accValid = ta.accValid && plainRateFlight();
+    // While a profile switch blends the gains, they belong to neither tune
+    ta.accValid = ta.accValid && plainRateFlight() && !pidBlendActive();
     acc->collective += getCollectiveDeflectionAbs();
     for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
         acc->setpoint[axis] += pd[axis].setPoint;

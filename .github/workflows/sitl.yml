@@ -105,6 +105,10 @@ jobs:
       run: python3 sim/heli/heli_bridge.py obj/main/rotorflight_SITL.elf --model m7r --governor 1800 --rescue --check
       timeout-minutes: 5     # ~20-50 s normally; a stalled SITL must not run on
 
+    - name: Profile switch in flight, 700 class (no tail wag, no collective step)
+      run: python3 sim/heli/heli_bridge.py obj/main/rotorflight_SITL.elf --model m7r --governor 2000 --profile-switch 21 --cli-file sim/heli/scenarios/m7r_586.txt --check
+      timeout-minutes: 5     # ~20-50 s normally; a stalled SITL must not run on
+
     - name: Take-off and landing on a 15 deg slope
       run: python3 sim/heli/heli_bridge.py obj/main/rotorflight_SITL.elf --slope 15 --check
       timeout-minutes: 5     # ~20-50 s normally; a stalled SITL must not run on
@@ -258,6 +262,10 @@ jobs:
 
     - name: Rescue check, 700 class (OMP M7R preset, governor)
       run: python sim/heli/heli_bridge.py obj/main/rotorflight_SITL.elf --model m7r --governor 1800 --rescue --check
+      timeout-minutes: 5     # ~20-50 s normally; a stalled SITL must not run on
+
+    - name: Profile switch in flight, 700 class (no tail wag, no collective step)
+      run: python sim/heli/heli_bridge.py obj/main/rotorflight_SITL.elf --model m7r --governor 2000 --profile-switch 21 --cli-file sim/heli/scenarios/m7r_586.txt --check
       timeout-minutes: 5     # ~20-50 s normally; a stalled SITL must not run on
 
     - name: Take-off and landing on a 15 deg slope
