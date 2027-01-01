@@ -86,6 +86,9 @@
 #define PACKET_HEADER                     0xA6
 #define SRXL2_ESC_MAX_PACKET_LENGTH        80
 #define SRXL2_ESC_DEVICE_ID_BROADCAST      0xFF
+#define SRXL2_ESC_DEVICE_ID_NONE           0x00
+#define SRXL2_ESC_DEVICE_ID_ESC            0x40
+#define SRXL2_ESC_UNIQUE_ID                0x4156
 
 #define SRXL2_ESC_FRAME_TIMEOUT_US         50000
 
@@ -95,6 +98,9 @@
 #define SRXL2_ESC_HANDSHAKE_RETRY_BASE_US      45000u
 #define SRXL2_ESC_HANDSHAKE_RETRY_JITTER_US    12000u
 #define SRXL2_ESC_HANDSHAKE_PRE_TX_GUARD_US      700u
+/* Pause before the final broadcast, so an ESC that answers our last handshake
+ * is not talked over. */
+#define SRXL2_ESC_HANDSHAKE_CONFIRM_DELAY_US     10000u
 
 #define SPEKTRUM_PULSE_OFFSET          988 // Offset value to convert digital data into RC pulse
 
@@ -226,7 +232,8 @@ static srxl2escHandshakeStage_t handshakeStage = SRXL2_ESC_HANDSHAKE_STAGE_IDLE;
 static bool srxl2escBootHandshakeDone = false;
 static bool srxl2escHandshakeComplete = false;
 static bool srxl2escBroadcastConfirmPending = false;
-static Srxl2HandshakeFrame srxl2escBroadcastConfirmFrame;
+static uint32_t srxl2escBroadcastConfirmUs = 0;
+static uint32_t srxl2escNextHandshakeUs = 0;
 typedef struct __attribute__((packed)) {
     Srxl2Header header;
     Srxl2ControlDataSubHeader control;
@@ -361,7 +368,7 @@ static void srxl2escUpdateThrottleFromMotors(void)
 
 static void srxl2escAdvanceHandshakeStage(srxl2escHandshakeStage_t newStage);
 static const char *srxl2escHandshakeStageToString(srxl2escHandshakeStage_t stage);
-static void srxl2escScheduleBroadcastConfirm(uint8_t fcId);
+static void srxl2escScheduleBroadcastConfirm(void);
 static bool srxl2escQueueChannelDataFrame(uint16_t channelValue);
 static void srxl2escRecordTelemetryFrame(const Srxl2Header *header);
 static void srxl2escHandleTelemetryFrame(const Srxl2Header *header);
@@ -376,23 +383,38 @@ static uint32_t srxl2escHandshakeRetryIntervalUs(uint32_t nowUs)
     return SRXL2_ESC_HANDSHAKE_RETRY_BASE_US + jitter;
 }
 
-static void srxl2escScheduleBroadcastConfirm(uint8_t fcId)
+static void srxl2escWriteHandshake(uint8_t destinationDeviceId)
 {
-    srxl2escBroadcastConfirmFrame = (Srxl2HandshakeFrame) {
+    Srxl2HandshakeFrame handshake = {
         .header = {
             .id = PACKET_HEADER,
             .packetType = Handshake,
             .length = sizeof(Srxl2HandshakeFrame),
         },
         .payload = {
-            .sourceDeviceId      = fcId,
-            .destinationDeviceId = SRXL2_ESC_DEVICE_ID_BROADCAST,
+            .sourceDeviceId      = (FlightController << 4) | unitId,
+            .destinationDeviceId = destinationDeviceId,
             .priority            = 10,
             .baudSupported       = baudRate,
             .info                = 0,
-            .uniqueId            = 0,
+            .uniqueId            = SRXL2_ESC_UNIQUE_ID,
         },
     };
+
+    srxl2escWriteData(&handshake, sizeof(handshake));
+}
+
+/* Ask the ESC for its handshake. Only its own ID may be polled: destination
+ * 0x00 is a slave announcing itself, and makes the ESC go silent. */
+static void srxl2escPollEsc(uint32_t nowUs)
+{
+    srxl2escWriteHandshake(SRXL2_ESC_DEVICE_ID_ESC);
+    srxl2escNextHandshakeUs = nowUs + srxl2escHandshakeRetryIntervalUs(nowUs);
+}
+
+static void srxl2escScheduleBroadcastConfirm(void)
+{
+    srxl2escBroadcastConfirmUs = micros() + SRXL2_ESC_HANDSHAKE_CONFIRM_DELAY_US;
     srxl2escBroadcastConfirmPending = true;
 }
 
@@ -572,17 +594,12 @@ static const char *srxl2escHandshakeStageToString(srxl2escHandshakeStage_t stage
 bool srxl2escIsHandshakeComplete(void) { return srxl2escHandshakeComplete; }
 const char *srxl2escGetHandshakeStageString(void) { return srxl2escHandshakeStageToString(handshakeStage); }
 
-/* handshake protocol
-    1. listen for 50ms for serial activity and go to State::Running if found, autobaud may be necessary
-    2. if srxl2esc_unitId = 0:
-            send a Handshake with destinationDeviceId = 0 every 50ms for at least 200ms
-        else:
-            listen for Handshake for at least 200ms
-    3.  respond to Handshake as currently implemented in process if rePst received
-    4.  respond to broadcast Handshake
+/* Handshake protocol. The FC is the bus master:
+    1. poll the ESC (destination 0x40) until it replies. An ESC that has not been
+       polled yet announces itself with destination 0x00; that is answered with a poll.
+    2. the ESC replies with the FC as destination
+    3. broadcast (destination 0xFF) the baud rate. Without it the ESC keeps waiting.
 */
-
-// if 50ms with not activity, go to default baudrate and to step 1
 
 bool srxl2escProcessHandshake(const Srxl2Header* header)
 {
@@ -596,43 +613,32 @@ bool srxl2escProcessHandshake(const Srxl2Header* header)
     // srxl2escRecordHandshakeFrame((const uint8_t *)header, header->length, false);
 
     const uint8_t fcId = (FlightController << 4) | unitId;
+    const bool isAnnouncement = (handshake->destinationDeviceId == SRXL2_ESC_DEVICE_ID_NONE);
+    const bool isReply = (handshake->destinationDeviceId == fcId);
 
-    const bool isBroadcast = (handshake->destinationDeviceId == 0x00);
-    const bool isOwnId = (handshake->destinationDeviceId == fcId);
-    const bool treatsAsBroadcast = isBroadcast || isOwnId;
+    if (!isAnnouncement && !isReply) {
+        return true;
+    }
 
-    if (treatsAsBroadcast) {
+    /* baudSupported is ignored: we only offer 115200, so the bus stays there. */
+
+    if (srxl2escHandshakeComplete) {
+        /* The ESC has restarted or missed the broadcast: repeat it. */
+        srxl2escScheduleBroadcastConfirm();
+    } else if (srxl2escBroadcastConfirmPending) {
+        /* Already accepted, the broadcast follows. */
+    } else if (isReply) {
         busMasterDeviceId = handshake->sourceDeviceId;
-        if (handshake->baudSupported == 1) {
-            serialSetBaudRate(serialPort, SRXL2_ESC_PORT_BAUDRATE_HIGH);
-        }
-
-        Srxl2HandshakeFrame response = {
-            .header = {
-                .id = PACKET_HEADER,
-                .packetType = Handshake,
-                .length = sizeof(Srxl2HandshakeFrame),
-            },
-            .payload = {
-                .sourceDeviceId      = (FlightController << 4) | unitId,
-                .destinationDeviceId = handshake->sourceDeviceId,
-                .priority            = 10,
-                .baudSupported       = baudRate,
-                .info                = 0,
-                .uniqueId            = 0,
-            },
-        };
-
-        srxl2escWriteData(&response, sizeof(response));
-        /* Defer actual transmit to service() to avoid blocking in poll()/frame processing. */
-        if (isOwnId) {
-            srxl2escScheduleBroadcastConfirm(fcId);
-            srxl2escAdvanceHandshakeStage(SRXL2_ESC_HANDSHAKE_STAGE_WAITING_FINAL_ACK);
-        }
-
+        srxl2escWriteHandshake(handshake->sourceDeviceId);
+        /* The deadline dates from init. An ESC found more than 2^31 us later would
+         * see it as in the future, and get no throttle until micros() wraps. */
+        srxl2escNextThrottleSendUs = micros();
+        srxl2escScheduleBroadcastConfirm();
+        srxl2escAdvanceHandshakeStage(SRXL2_ESC_HANDSHAKE_STAGE_WAITING_FINAL_ACK);
         state = Running;
         srxl2escBootEndUs = micros() + 2000000;
-        return true;
+    } else {
+        srxl2escPollEsc(micros());
     }
 
     return true;
@@ -1046,10 +1052,19 @@ static bool srxl2escProcessFrame(const srxl2esc_runtimeState_t *runtimeState)
 {
     UNUSED(runtimeState);
 
-    if (srxl2escBroadcastConfirmPending && writeBufferIdx == 0 && !srxl2escTxInProgress) {
-        srxl2escWriteData(&srxl2escBroadcastConfirmFrame, sizeof(srxl2escBroadcastConfirmFrame));
+    if (srxl2escBroadcastConfirmPending && writeBufferIdx == 0 && !srxl2escTxInProgress
+        && cmpTimeUs(micros(), srxl2escBroadcastConfirmUs) >= 0) {
+        srxl2escWriteHandshake(SRXL2_ESC_DEVICE_ID_BROADCAST);
         srxl2escBroadcastConfirmPending = false;
         srxl2escAdvanceHandshakeStage(SRXL2_ESC_HANDSHAKE_STAGE_DONE);
+    }
+    else if (srxl2escDriverReady && busMasterDeviceId == SRXL2_ESC_DEVICE_ID_BROADCAST
+        && writeBufferIdx == 0 && !srxl2escTxInProgress) {
+        /* No ESC found during boot: keep polling, it may have started later. */
+        const uint32_t now = micros();
+        if (cmpTimeUs(now, srxl2escNextHandshakeUs) >= 0) {
+            srxl2escPollEsc(now);
+        }
     }
     else if (srxl2escHandshakeComplete && !srxl2escTxInProgress && writeBufferIdx == 0) {
         uint32_t now = micros();
@@ -1415,40 +1430,19 @@ bool srxl2escDriverInit(void)
         srxl2escBootHandshakeDone = true;
         const uint32_t startUs = micros();
         const uint32_t deadlineUs = startUs + 200000; // 200ms window
-        uint32_t nextHandshakeUs = startUs;
-        bool sendBroadcastHandshake = false;
+        srxl2escNextHandshakeUs = startUs;
 
         while (cmpTimeUs(micros(), deadlineUs) < 0) {
             const uint32_t now = micros();
-            const bool busDiscovered = (state == Running || busMasterDeviceId != 0xFF);
+            const bool escFound = (busMasterDeviceId != SRXL2_ESC_DEVICE_ID_BROADCAST);
             const bool seenIdleSinceLastRx = cmpTimeUs(lastIdleTimestamp, lastReceiveTimestamp) > 0;
             const bool txGuardElapsed = cmpTimeUs(now, lastReceiveTimestamp + SRXL2_ESC_HANDSHAKE_PRE_TX_GUARD_US) >= 0;
             const bool canStartTx = seenIdleSinceLastRx || txGuardElapsed;
 
-            /* Send handshake at a jittered interval so retries don't repeatedly collide.
-             * Alternate destination between fixed ESC ID (0x40) and broadcast (0x00)
-             * for compatibility across ESC variants/firmware revisions. */
-            if (!busDiscovered && canStartTx && !srxl2escTxInProgress && writeBufferIdx == 0 && cmpTimeUs(now, nextHandshakeUs) >= 0) {
-                Srxl2HandshakeFrame handshake = {
-                    .header = {
-                        .id = PACKET_HEADER,
-                        .packetType = Handshake,
-                        .length = sizeof(Srxl2HandshakeFrame),
-                    },
-                    .payload = {
-                        .sourceDeviceId      = (FlightController << 4) | localCfg.srxl2_unit_id,
-                        .destinationDeviceId = sendBroadcastHandshake ? 0x00 : 0x40,
-                        .priority            = 10,
-                        .baudSupported       = 0,
-                        .info                = 0,
-                        .uniqueId            = 0x4156,
-                    },
-                };
-
-                srxl2escWriteData(&handshake, sizeof(handshake));
+            /* Poll at a jittered interval so retries don't repeatedly collide. */
+            if (!escFound && canStartTx && !srxl2escTxInProgress && writeBufferIdx == 0 && cmpTimeUs(now, srxl2escNextHandshakeUs) >= 0) {
+                srxl2escPollEsc(now);
                 srxl2escTrySendPendingWriteBuffer();
-                sendBroadcastHandshake = !sendBroadcastHandshake;
-                nextHandshakeUs = now + srxl2escHandshakeRetryIntervalUs(now);
             }
 
             /* Process any incoming handshake responses */
@@ -1457,9 +1451,10 @@ bool srxl2escDriverInit(void)
              * transmitted before the scheduler starts. */
             srxl2esc_service();
 
-            /* If we got a valid handshake response, only exit when there is
-             * no pending or active TX left to flush. */
-            if ((state == Running || busMasterDeviceId != 0xFF) && writeBufferIdx == 0 && !srxl2escTxInProgress) {
+            /* Once the ESC has replied, exit when there is no pending or active TX
+             * left to flush. The broadcast is left to the task, which follows it
+             * with throttle frames: the ESC starts over after 50ms of silence. */
+            if (busMasterDeviceId != SRXL2_ESC_DEVICE_ID_BROADCAST && writeBufferIdx == 0 && !srxl2escTxInProgress) {
                 break;
             }
 

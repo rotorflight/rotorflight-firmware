@@ -52,6 +52,7 @@ the APIs or flight performance.
 - BEC temperature (Blackbox `Tbec`, telemetry sensor `BEC_TEMP`, SRXL and SBUS2 ESC telemetry) is only reported when the ESC sends one, otherwise it is 0: Hobbywing V4 showed the capacitor, FLYROTOR the motor and the FrSky RPM sensor its second temperature there. `ESC1_TEMP2` still has these values (#654)
 - XDFLY, OMPHOBBY and ZTW ESC telemetry times out like the other ESC protocols: when the ESC stops sending, voltage and current drop to 0 after about 5 seconds instead of keeping the last values (#655)
 - `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
+- SRXL2 ESC: the handshake no longer fails depending on when the ESC starts, which left the motor without throttle until the next restart. The ESC is now polled until it replies, also after boot. CLI `srxl2esc` shows whether the handshake is complete (#668)
 - No endless restart after a firmware update on a board that still has its untouched default settings: when the stored version of a parameter group had changed, the new defaults were not written and every start reset the board again
 
 ## Flight Performance
