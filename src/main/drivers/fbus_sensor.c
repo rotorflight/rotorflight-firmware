@@ -348,13 +348,34 @@ static fbusObservedSensor_t* trackObservedSensor(uint8_t physicalId, uint16_t ap
     return sensor;
 }
 
+bool fbusSensorIsForwardablePhysicalId(uint8_t physicalId)
+{
+    return physicalId < FBUS_MAX_PHYSICAL_ID && physicalId != FBUS_FC_MSP_PHYSICAL_ID &&
+           physicalId != FBUS_FC_COMMON_PHYSICAL_ID;
+}
+
+bool fbusSensorFixForwardedIds(uint8_t *physicalIds, uint8_t count)
+{
+    bool fixed = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (physicalIds[i] != FBUS_INVALID_PHYSICAL_ID && !fbusSensorIsForwardablePhysicalId(physicalIds[i])) {
+            physicalIds[i] = FBUS_INVALID_PHYSICAL_ID;
+            fixed = true;
+        }
+    }
+    return fixed;
+}
+
 void fbusSensorInitForwarding(void)
 {
     memset(forwardBuffers, 0, sizeof(forwardBuffers));
 
     for (uint8_t i = 0; i < FBUS_SENSOR_MAX_FORWARD_BUFFERS; i++) {
 #ifdef USE_FBUS_MASTER
-        forwardBuffers[i].physicalId = fbusMasterConfig()->forwardedSensors[i];
+        const uint8_t physicalId = fbusMasterConfig()->forwardedSensors[i];
+        // A reserved ID is never answered for, so it must not show as forwarded either
+        forwardBuffers[i].physicalId = fbusSensorIsForwardablePhysicalId(physicalId) ?
+            physicalId : FBUS_INVALID_PHYSICAL_ID;
 #else
         forwardBuffers[i].physicalId = FBUS_INVALID_PHYSICAL_ID;
 #endif
@@ -713,8 +734,8 @@ void fbusSensorObservePhysicalId(uint8_t physicalId)
 
 void fbusSensorUpdate(timeUs_t currentTimeUs)
 {
-    // F.Bus frames are parsed in the UART RX callback: check and expire in one block, so
-    // that a value received in between is not cleared.
+    // fbusSensorProcessData() runs in the FBUS master UART RX callback and writes these
+    // structs: check and expire in one block, so that a value received in between is not cleared.
     ATOMIC_BLOCK(NVIC_PRIO_MAX) {
         if (fbusGps.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusGps.lastUpdateUs) > 1000000) {
             fbusGps.hasPosition = false;
@@ -729,30 +750,30 @@ void fbusSensorUpdate(timeUs_t currentTimeUs)
         if (fbusGpsNewPosition && cmpTimeUs(currentTimeUs, fbusGpsPositionUs) > 1000000) {
             fbusGpsNewPosition = 0;
         }
-    }
-    
-    if (fbusServo.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusServo.lastUpdateUs) > 1000000) {
-        fbusServo.hasData = false;
-    }
 
-    if (fbusCurrent.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusCurrent.lastUpdateUs) > 1000000) {
-        fbusCurrent.hasCurrent = false;
-        fbusCurrent.hasVoltage = false;
-        fbusCurrent.hasHighPrecisionCurrent = false;
-    }
+        if (fbusServo.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusServo.lastUpdateUs) > 1000000) {
+            fbusServo.hasData = false;
+        }
 
-    if (fbusEsc.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusEsc.lastUpdateUs) > 1000000) {
-        fbusEsc.hasPower = false;
-        fbusEsc.hasRpm = false;
-        fbusEsc.hasConsumption = false;
-        fbusEsc.hasTemperature = false;
-    }
+        if (fbusCurrent.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusCurrent.lastUpdateUs) > 1000000) {
+            fbusCurrent.hasCurrent = false;
+            fbusCurrent.hasVoltage = false;
+            fbusCurrent.hasHighPrecisionCurrent = false;
+        }
 
-    if (fbusFlvss.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusFlvss.lastUpdateUs) > 1000000) {
-        memset(fbusFlvss.cellVoltageCentiVolts, 0, sizeof(fbusFlvss.cellVoltageCentiVolts));
-        fbusFlvss.voltageCentiVolts = 0;
-        fbusFlvss.cellCount = 0;
-        fbusFlvss.hasVoltage = false;
+        if (fbusEsc.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusEsc.lastUpdateUs) > 1000000) {
+            fbusEsc.hasPower = false;
+            fbusEsc.hasRpm = false;
+            fbusEsc.hasConsumption = false;
+            fbusEsc.hasTemperature = false;
+        }
+
+        if (fbusFlvss.lastUpdateUs > 0 && cmpTimeUs(currentTimeUs, fbusFlvss.lastUpdateUs) > 1000000) {
+            memset(fbusFlvss.cellVoltageCentiVolts, 0, sizeof(fbusFlvss.cellVoltageCentiVolts));
+            fbusFlvss.voltageCentiVolts = 0;
+            fbusFlvss.cellCount = 0;
+            fbusFlvss.hasVoltage = false;
+        }
     }
 
 #ifdef USE_GPS

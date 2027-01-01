@@ -534,6 +534,15 @@ static const char * const lookupTableSmartFuelMode[] = {
 };
 #endif
 
+#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
+// Keep in sync with pg/bus_servo.h's busOutChannels_e (same order). SBUS
+// uses the first three entries only (no 24-channel SBUS frame).
+static const char * const lookupTableBusOutChannels[] = {
+    "8", "12", "16", "24",
+};
+STATIC_ASSERT(ARRAYLEN(lookupTableBusOutChannels) == BUS_OUT_CHANNELS_COUNT, lookupTableBusOutChannels_incorrect);
+#endif
+
 static const char * const lookupTableAirborneMode[] = {
     "CONSERVATIVE", "STICK_RESPONSE",
 };
@@ -659,6 +668,10 @@ const lookupTableEntry_t lookupTables[] = {
     LOOKUP_TABLE_ENTRY(lookupTableSmartFuelMode),
 #endif
     LOOKUP_TABLE_ENTRY(lookupTableAirborneMode),
+#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
+    LOOKUP_TABLE_ENTRY(lookupTableBusOutChannels),
+    { lookupTableBusOutChannels, BUS_OUT_CHANNELS_16 + 1 },  // SBUS: 8, 12, 16
+#endif
 };
 
 #undef LOOKUP_TABLE_ENTRY
@@ -1789,14 +1802,11 @@ const clivalue_t valueTable[] = {
     { "box_user_4_name", VAR_UINT8 | MASTER_VALUE | MODE_STRING, .config.string = { 1, MAX_BOX_USER_NAME_LENGTH, STRING_FLAGS_NONE }, PG_MODE_ACTIVATION_CONFIG, offsetof(modeActivationConfig_t, box_user_4_name) },
 #endif
 
-#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-    { "bus_servo_source_type",      VAR_UINT8 | MASTER_VALUE | MODE_ARRAY, .config.array.length = BUS_SERVO_CHANNELS, PG_BUS_SERVO_CONFIG, offsetof(busServoConfig_t, sourceType) },
-#endif
-
 #ifdef USE_SBUS_OUTPUT
     { "sbus_out_frame_rate",        VAR_UINT8 | MASTER_VALUE, .config.minmaxUnsigned = {25, 250}, PG_DRIVER_SBUS_OUT_CONFIG, offsetof(sbusOutConfig_t, frameRate) },
     { "sbus_out_pinswap",           VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_SBUS_OUT_CONFIG, offsetof(sbusOutConfig_t, pinSwap) },
     { "sbus_out_inverted",          VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_SBUS_OUT_CONFIG, offsetof(sbusOutConfig_t, inverted) },
+    { "sbus_out_channels",          VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_SBUS_OUT_CHANNELS }, PG_DRIVER_SBUS_OUT_CONFIG, offsetof(sbusOutConfig_t, channels) },
 #endif
 
 #ifdef USE_FBUS_MASTER
@@ -1807,6 +1817,7 @@ const clivalue_t valueTable[] = {
     { "fbus_master_discovery_ms",      VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = {FBUS_MASTER_DISCOVERY_TIME_MIN_MS, FBUS_MASTER_DISCOVERY_TIME_MAX_MS}, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, sensorDiscoveryTimeMs) },
     { "fbus_master_forwarded_sensors", VAR_UINT8 | MASTER_VALUE | MODE_ARRAY, .config.array.length = FBUS_MASTER_MAX_FORWARDED_SENSORS, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, forwardedSensors) },
     { "fbus_master_baud_fast",         VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OFF_ON}, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, baudFast) },
+    { "fbus_master_channels",          VAR_UINT8 | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_BUS_OUT_CHANNELS }, PG_DRIVER_FBUS_MASTER_CONFIG, offsetof(fbusMasterConfig_t, channels) },
 #endif
 
 #ifdef USE_SPORT_MASTER

@@ -37,8 +37,9 @@ typedef struct {
 
 PG_DECLARE_ARRAY(servoParam_t, MAX_SUPPORTED_SERVOS, servoParams);
 
+// Servo pins: only S1-S8 have one, the other servos are bus channels
 typedef struct {
-    ioTag_t  ioTags[MAX_SUPPORTED_SERVOS];
+    ioTag_t  ioTags[MAX_SUPPORTED_PWM_SERVOS];
 } servoConfig_t;
 
 PG_DECLARE(servoConfig_t, servoConfig);

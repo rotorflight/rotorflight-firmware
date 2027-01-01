@@ -53,8 +53,38 @@ void servoShutdown(void);
 
 void validateAndFixServoConfig(void);
 
+// Servos in use, S1 up to this: the larger of the PWM outputs this board has a
+// pin for and the servos a configured bus output (SBUS, F.Bus) sends
 uint8_t getServoCount(void);
+
+// Servos with a PWM output, S1 up to this (an output in between may have no pin)
+uint8_t getPwmServoCount(void);
+
+// Work the servo count out again, after a bus channel count change. It is also
+// done every 256 updates.
+void servoUpdateCount(void);
+
+// Whether servo N is sent on a bus output (SBUS, F.Bus)
+bool isBusServo(uint8_t servo);
+
+// Whether servo N has a PWM output pin
+bool hasServoPwmOutput(uint8_t servo);
+
+// Signal range of a servo's output in us: BUS_SERVO_MIN/MAX_SIGNAL for a servo
+// only on a bus, the PWM range for one with a pin (760us servos), also when a
+// bus sends it too: the bus output then limits its own channel.
+int servoSignalMin(uint8_t servo);
+int servoSignalMax(uint8_t servo);
+
+// Travel either side of center actually used: min/max limited so the output
+// stays in the servo's signal range at the current center. The stored min/max
+// are not changed.
+int servoTravelMin(uint8_t servo);
+int servoTravelMax(uint8_t servo);
+
 uint16_t getServoOutput(uint8_t servo);
+// The same without rounding, for bus outputs with a finer resolution than 1us
+float getServoOutputFloat(uint8_t servo);
 
 int16_t getServoOverride(uint8_t servo);
 int16_t setServoOverride(uint8_t servo, int16_t val);

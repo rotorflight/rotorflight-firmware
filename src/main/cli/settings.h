@@ -139,6 +139,10 @@ typedef enum {
     TABLE_SMARTFUEL_MODE,
 #endif
     TABLE_AIRBORNE_MODE,
+#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
+    TABLE_BUS_OUT_CHANNELS,
+    TABLE_SBUS_OUT_CHANNELS,
+#endif
 
     LOOKUP_TABLE_COUNT
 } lookupTableIndex_e;

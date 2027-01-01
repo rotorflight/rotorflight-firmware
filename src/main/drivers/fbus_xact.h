@@ -65,14 +65,28 @@
 // Maximum number of XACT servos to track
 #define XACT_MAX_SERVOS 16
 
-// XACT servo programming structure
-// All fields are uint8_t to match the frame format
+// One queued write. It is sent to phyID/appId; the servo's answer is then polled for at
+// ackPhyID/ackAppId, which differ only for a write that changes the servo's own address.
 typedef struct {
-    uint8_t phyID;        // Physical ID
+    uint8_t phyID;        // Physical ID the write is sent to
     uint8_t fieldId;      // Field ID (parameter to write)
-    uint16_t appId;       // Application ID (APPID2 << 8 | APPID1)
-    uint16_t data;         // Data value (DATA1)
+    uint16_t appId;       // Application ID the write is sent to
+    uint16_t data;        // Data value (DATA1)
+    uint8_t ackPhyID;     // Physical ID the servo answers on after this write
+    uint16_t ackAppId;    // App ID the servo answers with after this write
 } xactServoParam_t;
+
+// Progress of the last save, see fbusXactGetSaveState()
+typedef enum {
+    XACT_SAVE_IDLE = 0,     // no save since the scan
+    XACT_SAVE_WRITING,      // writes and the flash save are being sent
+    XACT_SAVE_VERIFYING,    // the servo is being read back
+    XACT_SAVE_OK,           // read back: the servo has every value that was saved
+    XACT_SAVE_FAILED,       // read back: a value differs, or the servo did not answer
+} xactSaveState_e;
+
+// failedField when the servo did not answer the read-back
+#define XACT_SAVE_NO_ANSWER 0xFF
 
 // XACT servo tracking structure
 typedef struct {
@@ -125,12 +139,6 @@ void fbusXactStartSensorDiscovery(void);
 // Track an XACT servo (called when servo data is received)
 void fbusXactTrackServo(uint8_t phyID, uint16_t appId, timeUs_t currentTimeUs);
 
-// Write a parameter to an XACT servo using physical ID
-// fieldId: XACT_FIELD_* constant
-// appId: Application ID (16-bit)
-// data: Data value (8-bit)
-bool fbusXactWriteUplinkFramePhyID(uint8_t phyID, uint8_t fieldId, uint16_t appId, uint16_t data);
-
 // Get the number of discovered XACT servos
 uint8_t fbusXactGetDiscoveredServoCount(void);
 
@@ -167,11 +175,22 @@ bool fbusXactHasDuplicateAppId(uint8_t phyID);
 bool fbusXactSetServoParam(uint8_t phyID, uint8_t fieldId, uint16_t appId, uint16_t data);
 
 // Compare and write all parameters if different from cache. Returns false (no writes sent)
-// without changing anything if the servo is unknown, its parameter read has not completed
-// (fbusXactIsServoParamsReady), fbusXactHasDuplicateAppId(phyID) is true, or the write queue has
-// no room for a whole save. Returns true otherwise, also when no parameter differs and nothing
-// is written. Writes are addressed to the App ID the servo reports in telemetry.
+// without changing anything if a save is still in progress, the servo is unknown, its parameter
+// read has not completed (fbusXactIsServoParamsReady), fbusXactHasDuplicateAppId(phyID) is true,
+// a value is out of range, or the new Physical ID belongs to another discovered servo. Returns
+// true otherwise, also when no parameter differs and nothing is written.
+// Each write is polled for the servo's answer before the next one goes out. The address
+// changes (App ID, then Physical ID) are written last, then the flash save; the servo is then
+// read back and compared, see fbusXactGetSaveState().
 bool fbusXactCompareAndWriteParams(uint8_t phyID, const xactServoParams_t *newParams);
+
+// State of the last save to this servo (by its new Physical ID), XACT_SAVE_IDLE if the last
+// save was to another one. failedField is the first field read back with another value than
+// saved, or XACT_SAVE_NO_ANSWER; only set with XACT_SAVE_FAILED.
+xactSaveState_e fbusXactGetSaveState(uint8_t phyID, uint8_t *failedField);
+
+// True while a save is written or read back. Another save and a rescan wait until it is done.
+bool fbusXactIsSaving(void);
 
 // Check if XACT module is initialized
 bool fbusXactIsInitialized(void);

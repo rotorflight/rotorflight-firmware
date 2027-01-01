@@ -42,7 +42,8 @@ PG_RESET_TEMPLATE(mixerConfig_t, mixerConfig,
     .collective_tilt_correction_neg = 10,
 );
 
-PG_REGISTER_ARRAY(mixerRule_t, MIXER_RULE_COUNT, mixerRules, PG_GENERIC_MIXER_RULES, 0);
+// Version 1: 48 rules, before 32
+PG_REGISTER_ARRAY(mixerRule_t, MIXER_RULE_COUNT, mixerRules, PG_GENERIC_MIXER_RULES, 1);
 
 PG_REGISTER_ARRAY_WITH_RESET_FN(mixerInput_t, MIXER_INPUT_COUNT, mixerInputs, PG_GENERIC_MIXER_INPUTS, 0);
 

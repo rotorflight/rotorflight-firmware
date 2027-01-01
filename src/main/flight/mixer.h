@@ -33,10 +33,17 @@
 
 /** Mixer constants **/
 
-#define MIXER_OUTPUT_COUNT    (1 + MAX_SUPPORTED_SERVOS + MAX_SUPPORTED_MOTORS)
+#define MIXER_OUTPUT_COUNT    (MIXER_MOTOR_OFFSET + MAX_SUPPORTED_MOTORS)
 
 #define MIXER_SERVO_OFFSET    1
+// Motor outputs come after the servos. With bus servos they stay at 27, where
+// they were with 8 PWM + 18 bus servos, so saved motor rules keep their output.
+// Outputs 25 and 26 are unused.
+#if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
+#define MIXER_MOTOR_OFFSET    27
+#else
 #define MIXER_MOTOR_OFFSET    (MIXER_SERVO_OFFSET + MAX_SUPPORTED_SERVOS)
+#endif
 
 #define MIXER_RATE_MIN       -10000
 #define MIXER_RATE_MAX        10000

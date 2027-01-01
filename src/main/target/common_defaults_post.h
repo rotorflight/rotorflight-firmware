@@ -703,11 +703,13 @@
 #endif
 
 #ifndef BUS_SERVO_CHANNELS
-#define BUS_SERVO_CHANNELS 18
+#define BUS_SERVO_CHANNELS 24
 #endif
 
+// Servo N drives PWM output N if the board has one, and bus channel N if a bus
+// output (SBUS, F.Bus) is set up: one list, as long as the longer of the two.
 #if defined(USE_SBUS_OUTPUT) || defined(USE_FBUS_MASTER)
-#define MAX_SUPPORTED_SERVOS (MAX_SUPPORTED_PWM_SERVOS + BUS_SERVO_CHANNELS)
+#define MAX_SUPPORTED_SERVOS BUS_SERVO_CHANNELS
 #else
 #define MAX_SUPPORTED_SERVOS MAX_SUPPORTED_PWM_SERVOS
 #endif
