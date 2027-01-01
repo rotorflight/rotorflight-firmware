@@ -331,14 +331,25 @@ void tcpProcessRxCallbacks(void)
     }
 }
 
+// TCP has no baud rate and both directions: only what the drivers read back is kept
+static void tcpSetBaudRate(serialPort_t *instance, uint32_t baudRate)
+{
+    instance->baudRate = baudRate;
+}
+
+static void tcpSetMode(serialPort_t *instance, portMode_e mode)
+{
+    instance->mode = mode;
+}
+
 static const struct serialPortVTable tcpVTable = {
         .serialWrite = tcpWrite,
         .serialTotalRxWaiting = tcpTotalRxBytesWaiting,
         .serialTotalTxFree = tcpTotalTxBytesFree,
         .serialRead = tcpRead,
-        .serialSetBaudRate = NULL,
+        .serialSetBaudRate = tcpSetBaudRate,
         .isSerialTransmitBufferEmpty = isTcpTransmitBufferEmpty,
-        .setMode = NULL,
+        .setMode = tcpSetMode,
         .setCtrlLineStateCb = NULL,
         .setBaudRateCb = NULL,
         .writeBuf = NULL,
