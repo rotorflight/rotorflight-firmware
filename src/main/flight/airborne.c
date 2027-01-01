@@ -56,8 +56,16 @@
 #define LIFTOFF_COS_ANGLE_THRESHOLD        0.80f
 #define LANDING_COS_ANGLE_THRESHOLD        0.90f
 
+// Collective that lifts the heli even if the cyclic stick is not used, relative
+// to rc_threshold. With the default of 10% this is 25%.
+#define LIFTOFF_COLLECTIVE_RATIO           2.5f
+
+// The conditions must hold this long. A fast descent has quiet sticks and low
+// collective for up to two seconds, just like a heli that has landed.
 #define LIFTOFF_MIN_TIME_MS                150
-#define TOUCHDOWN_MIN_AIRBORNE_MS          500
+#define LIFTOFF_COLLECTIVE_MIN_TIME_MS     1000
+#define LIFTOFF_LOW_COLLECTIVE_MIN_TIME_MS 1000
+#define TOUCHDOWN_MIN_TIME_MS              2000
 
 typedef enum {
     AIRBORNE_MODE_CONSERVATIVE = 0,
@@ -82,8 +90,9 @@ typedef struct
     pt1Filter_t  filter[4];
     peakFilter_t peakDeflection[4];
 
+    float        stick[4];
+    float        gyroRate[2];
     pt1Filter_t  gyroFilter[2];
-    peakFilter_t peakGyroRate[2];
 
 #ifdef USE_ACC
     pt1Filter_t accZFilter;
@@ -92,18 +101,34 @@ typedef struct
 #endif
 
     timeMs_t    liftoffEntryTime;
+    timeMs_t    responseEntryTime[2];
+    timeMs_t    collectiveEntryTime;
+    timeMs_t    touchdownEntryTime;
     timeMs_t    airborneTime;
+
+    bool        errorsReset;    // I-terms already reset since arming
 
 } airborneData_t;
 
 static FAST_DATA_ZERO_INIT airborneData_t airborne;
 
 
+static void resetLiftoffTimers(timeMs_t now)
+{
+    airborne.liftoffEntryTime = now;
+    airborne.responseEntryTime[FD_ROLL] = now;
+    airborne.responseEntryTime[FD_PITCH] = now;
+    airborne.collectiveEntryTime = now;
+}
+
 INIT_CODE void airborneInit(void)
 {
     airborne.state = AIRBORNE_STATE_LANDED;
     airborne.mode  = rcControlsConfig()->airborne_mode;
     airborne.gyroThreshold = rcControlsConfig()->airborne_gyro_threshold;
+    airborne.touchdownEntryTime = millis();
+    airborne.errorsReset = false;
+    resetLiftoffTimers(millis());
 
     for (int axis = 0; axis < 4; axis++) {
         pt1FilterInit(&airborne.filter[axis], FILTER_CUTOFF, pidGetPidFrequency());
@@ -114,7 +139,6 @@ INIT_CODE void airborneInit(void)
 
     for (int axis = 0; axis < 2; axis++) {
         pt1FilterInit(&airborne.gyroFilter[axis], GYRO_FILTER_CUTOFF, pidGetPidFrequency());
-        peakFilterInit(&airborne.peakGyroRate[axis], PEAK_UP_CUTOFF, PEAK_DN_CUTOFF, pidGetPidFrequency());
     }
 
 #ifdef USE_ACC
@@ -134,29 +158,19 @@ static bool isOverThreshold(const float *threshold)
     );
 }
 
-static bool liftoff(void)
+static bool isFlyingAttitudeOrMode(float cosAngleThreshold)
 {
     return (
-        ARMING_FLAG(ARMED) &&
-        isSpooledUp() &&
-        (
-            isOverThreshold(airborne.liftoffThreshold) ||
-            getCosTiltAngle() < LIFTOFF_COS_ANGLE_THRESHOLD ||
-            FLIGHT_MODE(RESCUE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE)
-        )
+        getCosTiltAngle() < cosAngleThreshold ||
+        FLIGHT_MODE(RESCUE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE)
     );
 }
 
 static bool touchdown(void)
 {
     return !(
-        ARMING_FLAG(ARMED) &&
-        isSpooledUp() &&
-        (
-            isOverThreshold(airborne.landingThreshold) ||
-            getCosTiltAngle() < LANDING_COS_ANGLE_THRESHOLD ||
-            FLIGHT_MODE(RESCUE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE)
-        )
+        isOverThreshold(airborne.landingThreshold) ||
+        isFlyingAttitudeOrMode(LANDING_COS_ANGLE_THRESHOLD)
     );
 }
 
@@ -166,6 +180,7 @@ static void updateStickDeflection(const float rc[4])
         float stick = pt1FilterApply(&airborne.filter[axis], rc[axis]);
         if (axis == FD_COLL)
             stick = fmaxf(stick, 0);
+        airborne.stick[axis] = stick;
         peakFilterApply(&airborne.peakDeflection[axis], fabsf(stick));
     }
 }
@@ -173,8 +188,7 @@ static void updateStickDeflection(const float rc[4])
 static void updateGyroRate(void)
 {
     for (int axis = FD_ROLL; axis <= FD_PITCH; axis++) {
-        float rate = pt1FilterApply(&airborne.gyroFilter[axis], gyro.gyroADCf[axis]);
-        peakFilterApply(&airborne.peakGyroRate[axis], fabsf(rate));
+        airborne.gyroRate[axis] = pt1FilterApply(&airborne.gyroFilter[axis], gyro.gyroADCf[axis]);
     }
 }
 
@@ -188,38 +202,80 @@ static void updateAccZ(void)
 }
 #endif
 
-// STICK_RESPONSE: liftoff when the heli demonstrably follows cyclic stick input,
-// or when Z-axis acceleration indicates the heli has left the ground.
-static bool liftoffByStickResponse(void)
+// True once the condition has been true without a break for the given time
+static bool isSustained(bool condition, timeMs_t *entryTime, timeMs_t now, timeDelta_t duration)
 {
-    // Check per-axis correlation: pilot inputs stick AND heli responds with gyro rate
-    bool responding = false;
-    for (int axis = FD_ROLL; axis <= FD_PITCH; axis++) {
-        if (peakFilterOutput(&airborne.peakDeflection[axis]) > airborne.liftoffThreshold[axis] &&
-            peakFilterOutput(&airborne.peakGyroRate[axis])   > airborne.gyroThreshold) {
-            responding = true;
-            break;
+    if (!condition)
+        *entryTime = now;
+
+    return cmp32(now, *entryTime) >= duration;
+}
+
+// The heli turns the way the cyclic stick tells it to, right now
+static bool isFollowingStick(int axis)
+{
+    return (
+        fabsf(airborne.stick[axis]) > airborne.liftoffThreshold[axis] &&
+        fabsf(airborne.gyroRate[axis]) > airborne.gyroThreshold &&
+        airborne.stick[axis] * airborne.gyroRate[axis] > 0
+    );
+}
+
+// Upward body-frame acceleration exceeds 1g
+static bool isAcceleratingUp(void)
+{
+#ifdef USE_ACC
+    return sensors(SENSOR_ACC) && airborne.accZFiltered > airborne.accZThreshold;
+#else
+    return false;
+#endif
+}
+
+static bool liftoff(timeMs_t now)
+{
+    bool condition = isFlyingAttitudeOrMode(LIFTOFF_COS_ANGLE_THRESHOLD);
+    bool result = false;
+
+    if (airborne.mode == AIRBORNE_MODE_STICK_RESPONSE) {
+        condition = condition || isAcceleratingUp();
+
+        // The cyclic can also tip the heli on its skids, most of all on uneven ground. With
+        // the collective too low to fly, it takes a turn longer than the skids allow.
+        const bool lowCollective = airborne.stick[FD_COLL] < airborne.liftoffThreshold[FD_COLL];
+        const timeDelta_t responseTime = lowCollective ? LIFTOFF_LOW_COLLECTIVE_MIN_TIME_MS : LIFTOFF_MIN_TIME_MS;
+
+        for (int axis = FD_ROLL; axis <= FD_PITCH; axis++) {
+            if (isSustained(isFollowingStick(axis), &airborne.responseEntryTime[axis], now, responseTime))
+                result = true;
         }
+
+        // A calm takeoff without cyclic input gives no response to look for. Wait longer
+        // here, as the collective alone does not tell when the heli leaves the ground.
+        const bool collective = airborne.stick[FD_COLL] > airborne.liftoffThreshold[FD_COLL] * LIFTOFF_COLLECTIVE_RATIO;
+        if (isSustained(collective, &airborne.collectiveEntryTime, now, LIFTOFF_COLLECTIVE_MIN_TIME_MS))
+            result = true;
+    }
+    else {
+        // CONSERVATIVE: any stick over its threshold
+        condition = condition || isOverThreshold(airborne.liftoffThreshold);
     }
 
-#ifdef USE_ACC
-    // Hands-off liftoff: upward body-frame acceleration exceeds 1g (ground reaction gone)
-    const bool liftingOff = sensors(SENSOR_ACC) &&
-                            (airborne.accZFiltered > airborne.accZThreshold);
-#else
-    const bool liftingOff = false;
-#endif
+    if (isSustained(condition, &airborne.liftoffEntryTime, now, LIFTOFF_MIN_TIME_MS))
+        result = true;
 
-    return (
-        ARMING_FLAG(ARMED) &&
-        isSpooledUp() &&
-        (
-            responding ||
-            liftingOff ||
-            getCosTiltAngle() < LIFTOFF_COS_ANGLE_THRESHOLD ||
-            FLIGHT_MODE(RESCUE_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE)
-        )
-    );
+    return result;
+}
+
+// Clear what the cyclic I-terms collected on the ground. Only once after arming, as
+// a later takeoff may be a false one in mid-air, or a bailout from an autorotation.
+// The yaw I-term holds the tail against the torque and must be kept.
+static void resetGroundErrors(void)
+{
+    if (!airborne.errorsReset) {
+        pidResetAxisError(FD_ROLL);
+        pidResetAxisError(FD_PITCH);
+        airborne.errorsReset = true;
+    }
 }
 
 void airborneUpdate(const float rc[4])
@@ -230,43 +286,49 @@ void airborneUpdate(const float rc[4])
     updateAccZ();
 #endif
 
-    const bool liftoffCondition = (airborne.mode == AIRBORNE_MODE_STICK_RESPONSE)
-        ? liftoffByStickResponse()
-        : liftoff();
-    const bool touchdownCondition = touchdown();
+    const timeMs_t now = millis();
+    const rotorPower_e power = getRotorPower();
+
+    if (power != ROTOR_POWER_ON)
+        resetLiftoffTimers(now);
+
+    const bool liftoffCondition = (power == ROTOR_POWER_ON) && liftoff(now);
+    const bool touchdownCondition = (power == ROTOR_POWER_OFF) || touchdown();
+
+    if (!ARMING_FLAG(ARMED))
+        airborne.errorsReset = false;
+
+    if (!touchdownCondition)
+        airborne.touchdownEntryTime = now;
 
     switch (airborne.state) {
         case AIRBORNE_STATE_INIT:
             break;
         case AIRBORNE_STATE_LANDED:
             if (liftoffCondition) {
-                if (airborne.liftoffEntryTime == 0)
-                    airborne.liftoffEntryTime = millis();
-                if (cmp32(millis(), airborne.liftoffEntryTime) >= LIFTOFF_MIN_TIME_MS) {
-                    airborne.state = AIRBORNE_STATE_AIRBORNE;
-                    airborne.airborneTime = millis();
-                    pidResetAxisErrors();
-                }
-            } else {
-                airborne.liftoffEntryTime = 0;
+                airborne.state = AIRBORNE_STATE_AIRBORNE;
+                airborne.airborneTime = now;
+                airborne.touchdownEntryTime = now;
+                resetGroundErrors();
             }
             break;
         case AIRBORNE_STATE_AIRBORNE:
-            if (touchdownCondition &&
-                cmp32(millis(), airborne.airborneTime) >= TOUCHDOWN_MIN_AIRBORNE_MS) {
-                airborne.liftoffEntryTime = 0;
-                airborne.airborneTime = 0;
+            // Cutting the power lands at once
+            if (power == ROTOR_POWER_OFF ||
+                cmp32(now, airborne.touchdownEntryTime) >= TOUCHDOWN_MIN_TIME_MS) {
                 airborne.state = AIRBORNE_STATE_LANDED;
+                airborne.airborneTime = 0;
+                resetLiftoffTimers(now);
             }
             break;
     }
 
     DEBUG(AIRBORNE, 0, peakFilterOutput(&airborne.peakDeflection[FD_ROLL]) * 1000);
     DEBUG(AIRBORNE, 1, peakFilterOutput(&airborne.peakDeflection[FD_PITCH]) * 1000);
-    DEBUG(AIRBORNE, 2, peakFilterOutput(&airborne.peakGyroRate[FD_ROLL]) * 10);
-    DEBUG(AIRBORNE, 3, peakFilterOutput(&airborne.peakGyroRate[FD_PITCH]) * 10);
+    DEBUG(AIRBORNE, 2, airborne.gyroRate[FD_ROLL] * 10);
+    DEBUG(AIRBORNE, 3, airborne.gyroRate[FD_PITCH] * 10);
     DEBUG(AIRBORNE, 4, getCosTiltAngle() * 1000);
-    DEBUG(AIRBORNE, 5, isSpooledUp());
+    DEBUG(AIRBORNE, 5, power);
     DEBUG(AIRBORNE, 6, (liftoffCondition ? 1 : 0) | (touchdownCondition ? 2 : 0));
     DEBUG(AIRBORNE, 7, airborne.state);
 }

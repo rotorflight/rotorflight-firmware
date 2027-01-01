@@ -1714,6 +1714,11 @@ static bool blackboxWriteSysinfo(void)
 
         BLACKBOX_PRINT_HEADER_LINE("deadband", "%d",                        rcControlsConfig()->rc_deadband);
         BLACKBOX_PRINT_HEADER_LINE("yaw_deadband", "%d",                    rcControlsConfig()->rc_yaw_deadband);
+        BLACKBOX_PRINT_HEADER_ARRAY("rc_threshold", "%d", 4,                rcControlsConfig()->rc_threshold);
+        BLACKBOX_PRINT_HEADER_LINE("airborne_mode", "%d",                   rcControlsConfig()->airborne_mode);
+        BLACKBOX_PRINT_HEADER_LINE("airborne_threshold", "%d,%d",           rcControlsConfig()->airborne_gyro_threshold,
+                                                                            rcControlsConfig()->airborne_acc_threshold);
+        BLACKBOX_PRINT_HEADER_LINE("gov_mode", "%d",                        governorConfig()->gov_mode);
 
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_GYRO_TO_USE, "%d",            gyroConfig()->gyro_to_use);
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_GYRO_HARDWARE_LPF, "%d",      gyroConfig()->gyro_hardware_lpf);

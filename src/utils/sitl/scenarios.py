@@ -117,7 +117,7 @@ class Pilot(threading.Thread):
         super().__init__(daemon=True)
         self.msp, self.lock = msp, threading.Lock()
         self.throttle, self.arm, self.link = 1000, 1000, True
-        self.roll = 1500
+        self.roll = self.collective = 1500
         self.aux2 = self.aux3 = 1000
         self.running = True
 
@@ -126,7 +126,7 @@ class Pilot(threading.Thread):
             if self.link:
                 with self.lock:
                     frame = smoke.rc_frame(self.throttle, self.arm)
-                    frame[0] = self.roll
+                    frame[0], frame[4] = self.roll, self.collective
                     frame[6:8] = self.aux2, self.aux3
                     self.msp.rc(frame)
             time.sleep(0.02)
@@ -385,13 +385,14 @@ def scenario_tuneadvisor(elf):
         pilot.request(MSP_SELECT_SETTING, bytes([0x80 | profile]))   # rate profile
 
     def rolls(seconds):
-        """Roll stick one way and the other, the rate following it"""
+        """Roll stick one way and the other at hover collective, the rate following it"""
+        pilot.collective = 1700
         t0 = time.time()
         while time.time() - t0 < seconds:
             x = math.sin(2 * math.pi * 0.5 * (time.time() - t0))
             pilot.roll, rotor.roll_rate = int(1500 + 250 * x), math.radians(120) * x
             time.sleep(0.01)
-        pilot.roll, rotor.roll_rate = 1500, 0.0
+        pilot.roll, rotor.roll_rate, pilot.collective = 1500, 0.0, 1500
 
     def expect(what, got, want):
         if any(got[k] != v for k, v in want.items()):

@@ -51,6 +51,10 @@ the APIs or flight performance.
 - XDFLY, OMPHOBBY and ZTW ESC telemetry times out like the other ESC protocols: when the ESC stops sending, voltage and current drop to 0 after about 5 seconds instead of keeping the last values (#655)
 - `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
 - No endless restart after a firmware update on a board that still has its untouched default settings: when the stored version of a parameter group had changed, the new defaults were not written and every start reset the board again
+- A fast descent with quiet sticks is no longer taken for a landing: the landing conditions must hold for 2 seconds. Disarm, throttle off, throttle hold and idle still land at once
+- The I-terms are no longer cleared in mid-air when a takeoff is detected again; roll and pitch are cleared at the first takeoff after arming only, yaw is kept
+- Takeoff and landing detection without the governor (`gov_mode` `NONE` and `LIMIT`): takeoff needs more than 20% throttle (was 33%), and a dip in the throttle curve is no longer taken for a landing
+- Blackbox header has `rc_threshold`, `airborne_mode`, `airborne_threshold` (gyro, acc) and `gov_mode`
 
 ## Flight Performance
 
@@ -69,6 +73,15 @@ throttle input, capped at `max_throttle` (#487). From 4.7 the output follows
 the throttle input/curve again, plus only the TTA increment. Models tuned
 on 4.6 will see a much lower throttle and headspeed than before: re-check the
 throttle curve and headspeed before the first flight (#567).
+
+Takeoff detection uses `airborne_mode = STICK_RESPONSE` by default. Moving the sticks
+on the ground no longer counts as a takeoff, so the ground I-term decay stays on and
+Angle and Horizon mode stay off until the heli lifts. The takeoff is detected when the
+heli turns with the cyclic stick for 150ms, tilts, accelerates upwards, enters rescue,
+or when the collective is above 2.5 times its `rc_threshold` (25% by default) for
+1 second. Below the collective `rc_threshold` the turn must last 1 second, as the cyclic
+can tip the heli on its skids, most of all on uneven ground. `airborne_mode = CONSERVATIVE`
+is the behaviour of 4.6.
 
 ## MSP Changes
 
@@ -164,7 +177,8 @@ differs from the last read. No XACT traffic is sent while armed.
 
 ## Defaults
 
-- `airborne_mode = CONSERVATIVE`, `airborne_gyro_threshold = 10`, `airborne_acc_threshold = 15` (#480)
+- `airborne_mode = STICK_RESPONSE`, `airborne_gyro_threshold = 10`, `airborne_acc_threshold = 15` (#480)
+- The new `airborne_mode` default changes the version of the RC control settings, so the first start after an update resets **all** settings to their defaults, not only these. Save a CLI `diff all` before updating and apply it afterwards
 - `horizon_angle_limit = 55` (#479)
 - `error_decay_gain_cyclic = 0` (#457)
 - Bus servo scale (`rneg`/`rpos`) changed from 1000 to 500, matching PWM servos; saved configs are unchanged (#515)
