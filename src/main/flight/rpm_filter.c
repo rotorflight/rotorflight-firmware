@@ -17,6 +17,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "platform.h"
 
@@ -172,6 +173,11 @@ INIT_CODE void validateAndFixRPMFilterConfig(void)
 
 INIT_CODE void rpmFilterInit(void)
 {
+    // Also called over MSP with a changed config: drop the banks of the old one
+    memset(filterBank, 0, sizeof(filterBank));
+    totalBankCount = 0;
+    updateBankCount = 0;
+
     if (featureIsEnabled(FEATURE_RPM_FILTER))
     {
         const rpmFilterConfig_t *config = rpmFilterConfig();
