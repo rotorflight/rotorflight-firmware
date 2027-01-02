@@ -315,6 +315,20 @@ pg_unittest_SRC := \
 		$(USER_DIR)/pg/pg.c
 
 
+motors_unittest_SRC := \
+		$(USER_DIR)/flight/motors.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/build/debug.c \
+		$(USER_DIR)/pg/mixer.c \
+		$(USER_DIR)/pg/motor.c \
+		$(USER_DIR)/pg/pg.c \
+		$(USER_DIR)/common/crc.c \
+		$(USER_DIR)/common/streambuf.c
+
+motors_unittest_DEFINES := USE_MOTOR=
+
+
 rc_modes_unittest_SRC := \
 		$(USER_DIR)/fc/rc_modes.c \
 		$(USER_DIR)/common/bitarray.c \

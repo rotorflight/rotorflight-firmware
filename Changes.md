@@ -54,6 +54,7 @@ the APIs or flight performance.
 - `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
 - SRXL2 ESC: the handshake no longer fails depending on when the ESC starts, which left the motor without throttle until the next restart. The ESC is now polled until it replies, also after boot. CLI `srxl2esc` shows whether the handshake is complete (#668)
 - No endless restart after a firmware update on a board that still has its untouched default settings: when the stored version of a parameter group had changed, the new defaults were not written and every start reset the board again
+- A motor running in reverse (bidirectional tail) stops at once when the motor override ends or the board is disarmed, and ramps up at 25 % per second like forward. It took up to 4 seconds to stop, and started without the ramp (#665)
 
 ## Flight Performance
 
