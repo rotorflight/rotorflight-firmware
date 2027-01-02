@@ -295,6 +295,15 @@ static float getSensorRPMf(uint8_t motor)
     return motorRpmFactor[motor] * erpm / motorRpmDiv[motor];
 }
 
+// Ramp up away from zero in both directions, slow down and stop at once
+static float motorOverrideSlew(float current, float target, float rate)
+{
+    if (target > 0)
+        return slewUpLimit(fmaxf(current, 0), target, rate);
+    else
+        return slewDownLimit(fminf(current, 0), target, rate);
+}
+
 void motorUpdate(timeUs_t currentTimeUs)
 {
     if (ARMING_FLAG(ARMED)) {
@@ -307,7 +316,7 @@ void motorUpdate(timeUs_t currentTimeUs)
                 resetMotorOverride();
         }
         for (int i = 0; i < motorCount; i++)
-            motorOutput[i] = slewUpLimit(motorOutput[i],
+            motorOutput[i] = motorOverrideSlew(motorOutput[i],
                 constrain(motorOverride[i], MOTOR_OVERRIDE_MIN, MOTOR_OVERRIDE_MAX) / 1000.0f,
                 MOTOR_OVERRIDE_RATE * pidGetDT());
     }
