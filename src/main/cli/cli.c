@@ -3908,7 +3908,7 @@ static void processBeeperCommand(const char *cmdName, char *cmdline, uint32_t *o
             }
             if (strncasecmp(cmdline, beeperNameForTableIndex(i), len) == 0 && beeperModeMaskForTableIndex(i) & (allowedFlags | BEEPER_GET_FLAG(BEEPER_ALL))) {
                 if (remove) { // beeper off
-                    if (i == BEEPER_ALL - 1) {
+                    if (beeperModeForTableIndex(i) == BEEPER_ALL) {
                         *offFlags = allowedFlags;
                     } else {
                         *offFlags |= beeperModeMaskForTableIndex(i);
@@ -3916,7 +3916,7 @@ static void processBeeperCommand(const char *cmdName, char *cmdline, uint32_t *o
                     cliPrint("Disabled");
                 }
                 else { // beeper on
-                    if (i == BEEPER_ALL - 1) {
+                    if (beeperModeForTableIndex(i) == BEEPER_ALL) {
                         *offFlags = 0;
                     } else {
                         *offFlags &= ~beeperModeMaskForTableIndex(i);
@@ -3939,6 +3939,13 @@ static void cliBeacon(const char *cmdName, char *cmdline)
 
 static void cliBeeper(const char *cmdName, char *cmdline)
 {
+    // Accept the removed modes, so that restoring an older backup does not fail
+    const char *mode = (cmdline[0] == '-') ? cmdline + 1 : cmdline;
+    if (strcasecmp(mode, "ACC_CALIBRATION") == 0 || strcasecmp(mode, "ACC_CALIBRATION_FAIL") == 0) {
+        cliPrintLinef("Ignored %s", mode);
+        return;
+    }
+
     processBeeperCommand(cmdName, cmdline, &(beeperConfigMutable()->beeper_off_flags), BEEPER_ALLOWED_MODES);
 }
 #endif

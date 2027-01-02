@@ -527,9 +527,8 @@ static void validateAndFixConfig(void)
     }
 #endif
 
-    if (beeperConfig()->beeper_off_flags & ~BEEPER_ALLOWED_MODES) {
-        beeperConfigMutable()->beeper_off_flags = 0;
-    }
+    // Drop only the unknown flags: older configs and MSP clients can still set those of removed modes
+    beeperConfigMutable()->beeper_off_flags &= BEEPER_ALLOWED_MODES;
 
 #ifdef USE_DSHOT_BEACON
     if (beeperConfig()->dshotBeaconOffFlags & ~DSHOT_BEACON_ALLOWED_MODES) {
