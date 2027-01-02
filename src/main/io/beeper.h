@@ -43,8 +43,8 @@ typedef enum {
     BEEPER_BAT_LOW,                 // Warning beeps when battery is getting low (repeats)
     BEEPER_GPS_STATUS,              // Use the number of beeps to indicate how many GPS satellites were found
     BEEPER_RX_SET,                  // Beeps when aux channel is set for beep
-    BEEPER_ACC_CALIBRATION,         // ACC inflight calibration completed confirmation
-    BEEPER_ACC_CALIBRATION_FAIL,    // ACC inflight calibration failed
+    BEEPER_RESERVED_11,             // Was ACC_CALIBRATION, keeps the flags of the following modes in place
+    BEEPER_RESERVED_12,             // Was ACC_CALIBRATION_FAIL
     BEEPER_READY_BEEP,              // Ring a tone when GPS is locked and ready
     BEEPER_MULTI_BEEPS,             // Internal value used by 'beeperConfirmationBeeps()'.
     BEEPER_DISARM_REPEAT,           // Beeps sounded while stick held in disarm position
@@ -71,8 +71,6 @@ typedef enum {
     | BEEPER_GET_FLAG(BEEPER_BAT_LOW) \
     | BEEPER_GET_FLAG(BEEPER_GPS_STATUS) \
     | BEEPER_GET_FLAG(BEEPER_RX_SET) \
-    | BEEPER_GET_FLAG(BEEPER_ACC_CALIBRATION) \
-    | BEEPER_GET_FLAG(BEEPER_ACC_CALIBRATION_FAIL) \
     | BEEPER_GET_FLAG(BEEPER_READY_BEEP) \
     | BEEPER_GET_FLAG(BEEPER_MULTI_BEEPS) \
     | BEEPER_GET_FLAG(BEEPER_DISARM_REPEAT) \
