@@ -19,6 +19,7 @@
 
 extern "C" {
 #include "platform.h"
+#include "build/debug.h"
 #include "config/config.h"
 #include "drivers/time.h"
 #include "fc/rc.h"
@@ -26,6 +27,7 @@ extern "C" {
 #include "fc/runtime_config.h"
 #include "flight/governor.h"
 #include "flight/mixer.h"
+#include "flight/setpoint.h"
 #include "sensors/battery.h"
 #include "sensors/gyro.h"
 }
@@ -34,7 +36,9 @@ namespace {
 struct {
     float throttle;
     float yaw;
+    float yawSetpoint;
     float collective;
+    float motorRpm;
     bool throttleOff;
     bool bypass;
     timeMs_t now;
@@ -56,8 +60,30 @@ float getCyclicDeflection(void) { return 0; }
 bool IS_RC_MODE_ACTIVE(boxId_e boxId) { return boxId == BOXGOVBYPASS && input.bypass; }
 uint8_t getMotorCount(void) { return 1; }
 float getMainGearRatio(void) { return 0.1f; }
-float getMotorRawRPMf(uint8_t) { return 20000; }
+float getMotorRawRPMf(uint8_t) { return input.motorRpm; }
 bool isMotorFastRpmSourceActive(uint8_t) { return true; }
+float getSetpoint(int axis) { return axis == FD_YAW ? input.yawSetpoint : 0; }
+float getMaxSetpoint(int axis) { return axis == FD_YAW ? 500 : 0; }
+
+// Tail demand, as in mixer.c (no inertia precomp in these tests)
+static float tailThrottle(void)
+{
+    return input.yaw * mixerRotationSign() + mixerConfig()->tail_center_trim / 1000.0f;
+}
+float getTailTorqueAssistStart(float threshold)
+{
+    return fmaxf(fmaxf(mixerConfig()->tail_motor_idle / 1000.0f, mixerConfig()->tail_center_trim / 1000.0f), threshold);
+}
+float getTailTorqueAssistDemand(float threshold)
+{
+    if (mixerIsTailMode(TAIL_MODE_MOTORIZED))
+        return getTailTorqueAssistStart(threshold) - tailThrottle();
+    return -input.yaw * mixerRotationSign();
+}
+float getTailMotorDemand(void)
+{
+    return mixerIsTailMode(TAIL_MODE_MOTORIZED) ? tailThrottle() : 0;
+}
 timeMs_t millis(void) { return input.now; }
 float pidGetDT(void) { return 0.001f; }
 void setArmingDisabled(armingDisableFlags_e) {}
@@ -77,6 +103,7 @@ protected:
     void SetUp() override
     {
         input = {};
+        input.motorRpm = 20000;
         input.throttleOff = true;
         input.now = 1000;
         armingFlags = 0;
@@ -334,5 +361,242 @@ TEST_F(GovernorDirectTest, BypassRemainsCurveDriven)
         // TTA is still calculated, but bypass output follows the curve only.
         EXPECT_NEAR(0.20f, getTTAIncrease(), 1e-6f);
         EXPECT_NEAR(test.output, getGovernorOutput(), 1e-6f);
+    }
+}
+
+// Electric governor with TTA. Headspeed = motor rpm x 0.1 gear ratio; target 2000 rpm.
+class GovernorElectricTTATest : public GovernorDirectTest {
+protected:
+    void SetUp() override
+    {
+        GovernorDirectTest::SetUp();
+        governorConfigMutable()->gov_mode = GOV_MODE_ELECTRIC;
+        mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_MOTORIZED;
+        mixerConfigMutable()->tail_motor_idle = 100;
+        mixerConfigMutable()->tail_center_trim = 0;
+        profile.governor.gain = 100;    // K * Kp = 1, so TTA = tail shortfall x tta_gain / 125
+        profile.governor.p_gain = 10;
+        profile.governor.p_limit = 20;
+        profile.governor.i_limit = 95;
+        profile.governor.f_limit = 100;
+        profile.governor.tta_limit = 20;
+        profile.governor.collective_curve = 20; // the default; 0 (below the CLI minimum of 5) makes the precomp NaN
+    }
+
+    // Electric needs stable RPM for 200 ms and a spool-up to the target before ACTIVE
+    void EnterElectricActive(float throttle = 0.50f)
+    {
+        ASSERT_NO_FATAL_FAILURE(InitDisarmed());
+        input.throttle = throttle;
+        input.throttleOff = false;
+        input.yaw = 0;
+        armingFlags = ARMED;
+        for (int i = 0; i < 5000 && getGovernorState() != GOV_STATE_ACTIVE; ++i) {
+            Update();
+        }
+        ASSERT_EQ(GOV_STATE_ACTIVE, getGovernorState());
+        Update();
+    }
+
+    void SetHeadSpeed(float ratio)
+    {
+        input.motorRpm = 20000 * ratio;
+        for (int i = 0; i < 500; ++i) {
+            Update();
+        }
+    }
+
+    // Tail throttle well below the TTA start point: the unbounded TTA is far above any limit
+    void FullTailShortfall() { input.yaw = -0.9f * mixerRotationSign(); }
+};
+
+TEST_F(GovernorElectricTTATest, MotorisedTailTTAIsBoundedByTheLimit)
+{
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    FullTailShortfall();
+    SetHeadSpeed(1.0f);
+    EXPECT_NEAR(0.20f, getTTAIncrease(), 1e-4f);
+}
+
+TEST_F(GovernorElectricTTATest, MotorisedTailBoundDoesNotDependOnHeadSpeed)
+{
+    // The old bound, 2 x (1 + limit - headspeed ratio), would be 0.10 at 1.15 and 0 at 1.25
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    FullTailShortfall();
+    for (float ratio : { 0.90f, 1.15f, 1.25f }) {
+        SetHeadSpeed(ratio);
+        EXPECT_NEAR(0.20f, getTTAIncrease(), 1e-4f) << "headspeed ratio " << ratio;
+    }
+}
+
+TEST_F(GovernorElectricTTATest, MotorisedTailTTABelowTheLimitIsProportional)
+{
+    // Tail 5% below the 10% start point: TTA = 0.05 x 125 / 125 / (K x Kp)
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    input.yaw = 0.05f * mixerRotationSign();
+    SetHeadSpeed(1.0f);
+    EXPECT_NEAR(0.05f, getTTAIncrease(), 1e-4f);
+}
+
+TEST_F(GovernorElectricTTATest, VariablePitchTailKeepsHeadSpeedBound)
+{
+    // Pitch tails are unchanged: TTA stays inside the P limit with the headspeed-based bound
+    mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_VARIABLE;
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    input.yaw = -0.5f * mixerRotationSign();
+    SetHeadSpeed(1.15f);
+    EXPECT_NEAR(2 * (1.0f + 0.20f - 1.15f), getTTAIncrease(), 2e-3f);
+}
+
+// TTA momentum banking. Bank and release are read from the TTA debug channels:
+// debug[4] bank [rpm], debug[6] release [throttle x 1000].
+class GovernorTTABankingTest : public GovernorElectricTTATest {
+protected:
+    void SetUp() override
+    {
+        GovernorElectricTTATest::SetUp();
+        debugMode = DEBUG_TTA;
+        profile.governor.flags |= BIT(GOV_FLAG_TTA_BANKING);
+        profile.governor.tta_bank_limit = 10;     // 200 rpm at the 2000 rpm target
+        profile.governor.tta_bank_rate = 50;      // 1000 rpm/s = 1 rpm per update
+        profile.governor.tta_bank_release = 50;   // tail throttle 50 %
+    }
+
+    void TearDown() override { debugMode = DEBUG_NONE; }
+
+    float Bank() const { return debug[4]; }
+    float Release() const { return debug[6] / 1000.0f; }
+
+    void Updates(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            Update();
+        }
+    }
+
+    // Tail throttle as a fraction, in the tail-motor direction (TTA start point is 10 %)
+    void SetTail(float throttle) { input.yaw = throttle * mixerRotationSign(); }
+
+    // Yaw setpoint as a fraction of the max rate, positive in the TTA (torque) direction
+    void SetTTARate(float ratio) { input.yawSetpoint = -ratio * 500 * mixerRotationSign(); }
+
+    // Bank 200 rpm: TTA active with the headspeed above the bank limit
+    void FillBank()
+    {
+        ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+        FullTailShortfall();
+        SetHeadSpeed(1.15f);
+        ASSERT_NEAR(200, Bank(), 1);
+    }
+};
+
+TEST_F(GovernorTTABankingTest, BankFollowsHeadSpeedWhileTTAIsActive)
+{
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    FullTailShortfall();
+    SetHeadSpeed(1.05f);
+    EXPECT_NEAR(100, Bank(), 1);
+    EXPECT_FLOAT_EQ(0, Release());
+}
+
+TEST_F(GovernorTTABankingTest, BankIsCappedByTheBankLimit)
+{
+    ASSERT_NO_FATAL_FAILURE(FillBank());
+    SetHeadSpeed(1.25f);
+    EXPECT_NEAR(200, Bank(), 1);
+}
+
+TEST_F(GovernorTTABankingTest, NoBankWithoutTTA)
+{
+    // Headspeed above the target, but the tail is in control: nothing to bank
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    SetTail(0.30f);
+    SetHeadSpeed(1.10f);
+    EXPECT_FLOAT_EQ(0, getTTAIncrease());
+    EXPECT_FLOAT_EQ(0, Bank());
+}
+
+TEST_F(GovernorTTABankingTest, BankWindsDownAtTheBankRate)
+{
+    ASSERT_NO_FATAL_FAILURE(FillBank());
+    SetTail(0.30f);   // TTA off, release not reached
+    SetTTARate(0);
+    Updates(50);
+    EXPECT_NEAR(150, Bank(), 1.5f);
+    Updates(200);
+    EXPECT_FLOAT_EQ(0, Bank());
+}
+
+TEST_F(GovernorTTABankingTest, WindDownSlowsWithTTARate)
+{
+    ASSERT_NO_FATAL_FAILURE(FillBank());
+    SetTail(0.30f);
+    SetTTARate(0.5f);  // half the bank rate
+    Updates(100);
+    EXPECT_NEAR(150, Bank(), 1.5f);
+    SetTTARate(1.0f);  // full rate in the TTA direction: held
+    Updates(200);
+    EXPECT_NEAR(150, Bank(), 1.5f);
+    SetTTARate(-1.0f); // the tail direction winds down at the full bank rate
+    Updates(50);
+    EXPECT_NEAR(100, Bank(), 1.5f);
+}
+
+TEST_F(GovernorTTABankingTest, ReleaseDropsTheBankAndCutsThrottle)
+{
+    ASSERT_NO_FATAL_FAILURE(FillBank());
+    const float before = getGovernorOutput();
+    SetTail(0.60f);   // 10 % above the release point
+    Update();
+    EXPECT_FLOAT_EQ(0, Bank());
+    EXPECT_FLOAT_EQ(0, getTTAIncrease());
+    EXPECT_NEAR(0.10f, Release(), 2e-3f);
+    EXPECT_LT(getGovernorOutput(), before);
+}
+
+TEST_F(GovernorTTABankingTest, ReleaseIsLimitedToTheSpeedAboveTarget)
+{
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    SetTail(0.90f);   // 40 % above the release point
+    SetHeadSpeed(1.05f);
+    EXPECT_NEAR(0.05f, Release(), 2e-3f);
+}
+
+TEST_F(GovernorTTABankingTest, ReleaseNeverPullsBelowTarget)
+{
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    SetTail(0.90f);
+    for (float ratio : { 1.0f, 0.95f, 0.80f }) {
+        SetHeadSpeed(ratio);
+        EXPECT_FLOAT_EQ(0, Release()) << "headspeed ratio " << ratio;
+    }
+}
+
+TEST_F(GovernorTTABankingTest, ReleasePointIsNeverBelowTheTTAStart)
+{
+    // Release set at 20 %, TTA starts at 25 % (the highest threshold): a 22 % tail gets TTA, not a release
+    profile.governor.tta_threshold = 250;
+    profile.governor.tta_bank_release = 20;
+    ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+    SetTail(0.22f);
+    SetHeadSpeed(1.05f);
+    EXPECT_FLOAT_EQ(0, Release());
+    EXPECT_NEAR(0.03f, getTTAIncrease(), 1e-4f);
+}
+
+TEST_F(GovernorTTABankingTest, BankingNeedsTheFlagAndAMotorisedTail)
+{
+    for (bool pitchTail : { false, true }) {
+        SCOPED_TRACE(pitchTail ? "pitch tail" : "flag off");
+        if (pitchTail)
+            mixerConfigMutable()->tail_rotor_mode = TAIL_MODE_VARIABLE;
+        else
+            profile.governor.flags &= ~BIT(GOV_FLAG_TTA_BANKING);
+        debug[4] = debug[6] = 0;
+        ASSERT_NO_FATAL_FAILURE(EnterElectricActive());
+        input.yaw = -0.9f * mixerRotationSign();
+        SetHeadSpeed(1.05f);
+        EXPECT_FLOAT_EQ(0, Bank());
+        EXPECT_FLOAT_EQ(0, Release());
     }
 }

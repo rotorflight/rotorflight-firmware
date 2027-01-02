@@ -94,6 +94,7 @@ typedef struct {
     float yawCollectiveFFGain;
     float yawCyclicFFGain;
     float yawInertiaGain;
+    float yawInertiaPrecomp;
 
     float pitchCollectiveFFGain;
 
@@ -183,6 +184,8 @@ float pidGetPidFrequency(void);
 
 float pidGetSetpoint(int axis);
 float pidGetOutput(int axis);
+float pidGetSlowOutput(int axis);
+float pidGetYawInertiaPrecomp(void);
 
 float pidGetCollective(void);
 

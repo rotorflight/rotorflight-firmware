@@ -66,6 +66,8 @@ typedef struct
     bool  polarCoord;
     float ringLimit[2];
 
+    float maxRate[4];
+
     float limited[4];
     float responseAccel[4];
     float responseFactor[4];
@@ -176,6 +178,16 @@ float getSetpoint(int axis)
 float getDeflection(int axis)
 {
     return sp.deflection[axis];
+}
+
+float getMaxSetpoint(int axis)
+{
+    return sp.maxRate[axis];
+}
+
+void setpointUpdateMaxRate(int axis)
+{
+    sp.maxRate[axis] = applyRatesCurve(axis, 1.0f);
 }
 
 static float setpointResponseAccel(int axis, float value)
@@ -386,6 +398,8 @@ INIT_CODE void setpointInitProfile(void)
         else {
             sp.responseAccel[i] = 1;
         }
+
+        setpointUpdateMaxRate(i);
 
         sp.boostGain[i] = currentControlRateProfile->setpoint_boost_gain[i] * SP_BOOST_SCALE;
         difFilterUpdate(&sp.boostFilter[i], currentControlRateProfile->setpoint_boost_cutoff[i], pidGetPidFrequency());
