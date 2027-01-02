@@ -122,7 +122,7 @@ TEST_P(MotorOverrideDirTest, StopsAtOnceAfterTimeout)
     setMotorOverride(TAIL, dir * 500, MOTOR_OVERRIDE_TIMEOUT);
     for (int i = 0; i < MOTOR_OVERRIDE_TIMEOUT / LOOP_US; i++)
         ASSERT_NEAR(Update(), dir * 0.5f, 1e-6f);
-    Update();
+    EXPECT_EQ(Update(), 0);
     EXPECT_EQ(Update(), 0);
 }
 
