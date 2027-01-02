@@ -361,4 +361,51 @@ TEST_P(ChangeWhileCalibratingTest, SameAlignmentSentAgain)
     EXPECT_TRUE(accHasBeenCalibrated());
 }
 
+TEST_P(ChangeWhileCalibratingTest, SaveAndRestart)
+{
+    calibrate(10, -20, 250);
+    startAndSample(GetParam());
+
+    // The trims are zero by now, they must not come back as a valid calibration
+    const accelerometerConfig_t saved = *accelerometerConfig();
+    finishCalibration(10, -20, 250);
+    *accelerometerConfigMutable() = saved;
+    boot();
+    EXPECT_FALSE(accHasBeenCalibrated());
+
+    calibrate(10, -20, 250);
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, 250);
+}
+
+TEST_P(ChangeWhileCalibratingTest, ConfigReloaded)
+{
+    calibrate(10, -20, 250);
+    const accelerometerConfig_t saved = *accelerometerConfig();
+    startAndSample(GetParam());
+
+    // Brings back the old calibration, the next sample sets its trims to zero again
+    *accelerometerConfigMutable() = saved;
+    if (GetParam() < 399) {
+        sample(10, -20, 250);
+        EXPECT_FALSE(accHasBeenCalibrated());
+    }
+
+    finishCalibration(10, -20, 250);
+    EXPECT_TRUE(accHasBeenCalibrated());
+}
+
+TEST_F(AccelerationTest, SaveBeforeTheFirstSampleKeepsTheCalibration)
+{
+    calibrate(10, -20, 250);
+    accStartCalibration();
+
+    const accelerometerConfig_t saved = *accelerometerConfig();
+    finishCalibration(0, 0, 256);
+    *accelerometerConfigMutable() = saved;
+    boot();
+    EXPECT_TRUE(accHasBeenCalibrated());
+    expectLevel(10, -20, 250);
+}
+
 INSTANTIATE_TEST_SUITE_P(Samples, ChangeWhileCalibratingTest, ::testing::Values(1, 200, 398, 399));

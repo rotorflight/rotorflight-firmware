@@ -482,6 +482,9 @@ void performAcclerationCalibration(rollAndPitchTrims_t *rollAndPitchTrims)
         accelerationRuntime.accelerationTrims->raw[axis] = 0;
     }
 
+    // The zero trims are not a calibration: a save before the last sample must not store them as one
+    accelerometerConfigMutable()->accZero.values.calibrationCompleted = 0;
+
     if (isOnFinalAccelerationCalibrationCycle()) {
         // Calculate average, shift Z down by acc_1G and store values in EEPROM at end of calibration
         accelerationRuntime.accelerationTrims->raw[X] = (a[X] + (CALIBRATING_ACC_CYCLES / 2)) / CALIBRATING_ACC_CYCLES;
